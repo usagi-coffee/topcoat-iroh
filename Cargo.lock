@@ -2999,7 +2999,7 @@ dependencies = [
 
 [[package]]
 name = "iroh-app"
-version = "0.10.0"
+version = "0.12.1"
 dependencies = [
  "iroh",
  "tokio",
@@ -3051,7 +3051,7 @@ dependencies = [
 
 [[package]]
 name = "iroh-live"
-version = "0.10.0"
+version = "0.12.1"
 dependencies = [
  "iroh",
  "tokio",
@@ -6480,6 +6480,8 @@ dependencies = [
  "futures-core",
  "futures-util",
  "inventory",
+ "iroh",
+ "iroh-tickets",
  "schemars",
  "serde",
  "serde_json",
@@ -6972,7 +6974,7 @@ dependencies = [
 
 [[package]]
 name = "topcoat-runtime-iroh-browser"
-version = "0.10.0"
+version = "0.12.1"
 dependencies = [
  "futures-util",
  "iroh",
