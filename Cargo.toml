@@ -54,6 +54,8 @@ members = [
     "examples/icon",
     "examples/l10n",
     "examples/live",
+    "examples/iroh-live",
+    "examples/iroh-app",
     "examples/mail",
     "examples/manual-router",
     "examples/metadata",

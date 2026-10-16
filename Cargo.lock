@@ -2960,6 +2960,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "iroh-app"
+version = "0.10.0"
+dependencies = [
+ "iroh",
+ "tokio",
+ "topcoat",
+]
+
+[[package]]
 name = "iroh-base"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3000,6 +3009,15 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "iroh-live"
+version = "0.10.0"
+dependencies = [
+ "iroh",
+ "tokio",
+ "topcoat",
 ]
 
 [[package]]
