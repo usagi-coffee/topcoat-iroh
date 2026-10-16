@@ -2,6 +2,7 @@
 
 pub mod common;
 pub mod href;
+pub mod launcher;
 pub mod layer;
 pub mod layout;
 pub mod method;

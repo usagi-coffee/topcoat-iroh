@@ -46,6 +46,7 @@ full = [
 	"l10n-datetime",
 	"l10n-fluent",
 	"l10n-number",
+	"launcher",
 	"mail",
 	"mail-smtp",
 	"metadata",
@@ -191,6 +192,7 @@ runtime = [
 ]
 runtime-iroh = ["runtime", "router", "topcoat-runtime/iroh"]
 iroh = ["router", "topcoat-router/iroh"]
+launcher = ["router", "runtime", "asset", "topcoat-asset/serve", "dep:inventory"]
 session = [
 	"dep:topcoat-session",
 ]
@@ -264,6 +266,7 @@ futures-core.workspace = true
 futures-util.workspace = true
 schemars.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 uuid = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
