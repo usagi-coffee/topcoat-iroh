@@ -1,5 +1,7 @@
 mod rerun;
 #[cfg(not(target_family = "wasm"))]
+pub(crate) mod session;
+#[cfg(not(target_family = "wasm"))]
 mod socket;
 
 pub use rerun::*;
