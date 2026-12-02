@@ -2,7 +2,7 @@
 
 This fork adds iroh transport to [Topcoat](https://github.com/tokio-rs/topcoat). Application code still uses normal Topcoat pages, procedures, shards, `live!`, and `emit!`. The [runtime guide](docs/runtime/iroh.md) covers connected renders with an HTTP entry point. The [static hosting guide](docs/router/iroh.md) covers the complete app without an HTTP listener on the Rust process.
 
-The recorded upstream base is `b7a85c349100e99a18cd4f03c0e90dfe61a23180` (`feat: new admin panel demo (#526)`). In this checkout, `origin` points to `https://github.com/tokio-rs/topcoat`. Check remote URLs before fetching or pushing. Update this base after each successful rebase.
+The upstream base is Topcoat `v0.12.1`, commit `61a939a94b0dd6f91e4edc63bd859a4dd405e682`. The recovery branch `backup/iroh-before-v0.12.1` points to the fork before this rebase. The `iroh` remote points to the fork.
 
 ## Patch series
 
@@ -20,29 +20,42 @@ Keep the patches in the following order. Commit subjects are stable labels; thei
 | 8 | `feat: add the static browser launcher` | `crates/topcoat-runtime/iroh-browser/launcher/` and `scripts/build-iroh-launcher.sh`. Routes same-origin app requests through Wasm and persists endpoint/session state. Includes transport tests. |
 | 9 | `feat: add runnable iroh examples` | `examples/{iroh-live,iroh-app}/`, `scripts/test-iroh-launcher.mjs`, workspace/release metadata, lockfile, `llms.txt`, and runtime/live guides. Demonstrates both deployment modes. |
 | 10 | `ci: check the wasm transport and launcher` | `.github/workflows/ci.yml`. Builds the bindings and launcher and runs launcher transport tests. |
-| 11 | `fix: preserve client context in connected renders` | `crates/topcoat-runtime/src/layer/session.rs`, runtime features, tests, and guide. Carries the authenticated bootstrap peer and transport into live renders, including transports supplied per request. |
-| 12 | `feat: accept endpoint tickets and client identity keys` | Browser Wasm bindings, `iroh-tickets`, workspace dependencies, and lockfile. Accepts a server ticket and an optional client private key. |
-| 13 | `feat: share browser connection and fragment handling` | Browser launcher files and `scripts/build-iroh-launcher.sh`. Adds reusable connection helpers, automatic bootstrap, reserved fragments, and identity-aware session storage. |
-| 14 | `feat: add optional launcher views` | Router grammar/macro, shared macro paths, facade launcher API and feature, tests, guide, and lockfile. Registers a build-time Topcoat view without claiming an app route. |
-| 15 | `feat: start bundled apps over iroh` | Facade startup, default iroh feature, router service context, dependencies, and lockfile. Keeps ordinary `topcoat::start` application code, loads an embedded or environment server key, checks its public identity, enforces the allowlist, and supports transport context on requests. |
-| 16 | `feat: bundle apps with automatic iroh launchers` | CLI command, embedded browser source, Cargo build/metadata helpers, tests, dependencies, and lockfile. Validates separate endpoint/ticket options, selects bundled iroh startup, supplies public form defaults, and writes assets and launcher beside the Cargo executable. |
-| 17 | `feat: demonstrate custom launcher connections` | `examples/iroh-app/`, browser smoke test, hosting guide, `llms.txt`, and lockfile. Exercises the custom view, automatic connection, and client identity through live renders. |
-| 18 | `ci: verify launcher bundles and connection fragments` | `.github/workflows/ci.yml`. Runs the CLI bundle, fragment, and connection settings tests. |
-| 19 | `docs: explain server-side apps and optional launchers` | `README.md`. Introduces the deployment model and shows a custom connection view. |
+| 11 | `docs: document the fork and rebase workflow` | `AGENTS.md`, `README.md`, `REBASE.md` |
+| 12 | `docs: clarify deployment and rebase maintenance` | `AGENTS.md`, `README.md`, `REBASE.md` |
+| 13 | `fix: preserve client context in connected renders` | `crates/topcoat-runtime/src/layer/session.rs`, runtime features, tests, and guide. Carries the authenticated bootstrap peer and transport into live renders, including transports supplied per request. |
+| 14 | `feat: accept endpoint tickets and client identity keys` | Browser Wasm bindings, `iroh-tickets`, workspace dependencies, and lockfile. Accepts a server ticket and an optional client private key. |
+| 15 | `feat: share browser connection and fragment handling` | Browser launcher files and `scripts/build-iroh-launcher.sh`. Adds reusable connection helpers, automatic bootstrap, reserved fragments, and identity-aware session storage. |
+| 16 | `feat: add optional launcher views` | Router grammar/macro, shared macro paths, facade launcher API and feature, tests, guide, and lockfile. Registers a build-time Topcoat view without claiming an app route. |
+| 17 | `feat: start bundled apps over iroh` | Facade startup, default iroh feature, router service context, dependencies, and lockfile. Keeps ordinary `topcoat::start` application code, loads an embedded or environment server key, checks its public identity, enforces the allowlist, and supports transport context on requests. |
+| 18 | `feat: bundle apps with automatic iroh launchers` | CLI command, embedded browser source, Cargo build/metadata helpers, tests, dependencies, and lockfile. Validates separate endpoint/ticket options, selects bundled iroh startup, supplies public form defaults, and writes assets and launcher beside the Cargo executable. |
+| 19 | `feat: demonstrate custom launcher connections` | `examples/iroh-app/`, browser smoke test, hosting guide, `llms.txt`, and lockfile. Exercises the custom view, automatic connection, and client identity through live renders. |
+| 20 | `ci: verify launcher bundles and connection fragments` | `.github/workflows/ci.yml`. Runs the CLI bundle, fragment, and connection settings tests. |
+| 21 | `docs: explain server-side apps and optional launchers` | `README.md`. Introduces the deployment model and shows a custom connection view. |
+| 22 | `docs: update the launcher rebase map` | `REBASE.md` |
+| 23 | `docs: emphasize drop-in deployment for existing apps` | `README.md` |
+| 24 | `docs: simplify build and deploy instructions` | `README.md` |
+| 25 | `docs: explain deployment scenarios and production key requirements` | `README.md` |
+| 26 | `fix: preserve Firefox request bodies` | `crates/topcoat-runtime/iroh-browser/launcher/transport.js`, `crates/topcoat-runtime/iroh-browser/launcher/transport.test.js` |
+| 27 | `docs: explain the launcher service worker` | `README.md` |
+| 28 | `feat: support automatic connections in custom launchers` | `README.md`, `crates/topcoat/src/launcher.rs`, `docs/launcher.md`, `llms.txt` |
+| 29 | `docs: document cookie and websocket limitations` | `README.md` |
+| 30 | `fix: adapt the fork to Topcoat 0.12.1` | Adapts context lookup, runtime layers, session configuration, launcher macro expansion, CLI binary selection, examples, and guides. |
 
 New implementation lives mostly in added files. The recurring conflicts are the small insertion points in upstream manifests, module exports, runtime startup, and documentation. Keep those edits focused rather than moving upstream code to avoid a conflict.
 
 ## Rebase procedure
 
-Start with a clean working tree. Commit or stash unrelated work before continuing. Create a recovery branch with a fresh name, then fetch the upstream remote. Substitute its name below if `origin` points to your fork.
+Start with a clean working tree. Commit or stash unrelated work before continuing. Choose the next release tag and save the current branch before replaying its patches.
 
 ```sh
+old_base=v0.12.1
+read -r new_base
+backup="backup/iroh-before-$new_base"
 git status --short
-git remote -v
-git branch backup/iroh-before-rebase
-git fetch origin
-git log --oneline b7a85c349100e99a18cd4f03c0e90dfe61a23180..HEAD
-git rebase --onto origin/main b7a85c349100e99a18cd4f03c0e90dfe61a23180 main
+git branch "$backup" main
+git fetch --no-tags https://github.com/tokio-rs/topcoat.git tag "$new_base"
+git log --oneline "$old_base"..main
+git rebase --onto "$new_base" "$old_base" main
 ```
 
 Use the recorded base for the old boundary and the desired upstream revision for the new boundary. Do not replay upstream commits as fork patches. If upstream has absorbed a feature, inspect its behavior and tests before dropping the matching patch. `git rebase --skip` drops the entire current patch. `git rebase --abort` restores the branch if the rebase needs to be restarted.
@@ -52,9 +65,9 @@ Resolve one patch at a time, stage its resolved files, and run `git rebase --con
 Afterward, compare the old and new series:
 
 ```sh
-git range-diff b7a85c349100e99a18cd4f03c0e90dfe61a23180..backup/iroh-before-rebase origin/main..main
-git diff --stat origin/main..main
-git log --format='%s' origin/main..main
+git range-diff "$old_base".."$backup" "$new_base"..main
+git diff --stat "$new_base"..main
+git log --format='%s' "$new_base"..main
 ```
 
 Check that only intended fork changes remain and all fork subjects use the `iroh!` prefix. After every rebase, update this file's upstream base, commands, and patch map to match the resulting history. Commit the update last, on top of the rebased series, without adding that maintenance commit to this file's patch list. Keep the recovery branch until the result has been reviewed. Rewriting local history does not require a push; coordinate before replacing a published branch.
