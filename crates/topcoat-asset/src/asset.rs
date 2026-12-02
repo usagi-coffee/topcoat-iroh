@@ -96,6 +96,24 @@ pub struct RawAsset {
 }
 
 impl RawAsset {
+    #[cfg(feature = "bundler")]
+    pub(crate) fn public(url: &str, path: String) -> Self {
+        let extension = std::path::Path::new(url)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or_default();
+        let options = AssetOptions {
+            rename: Some("".into()),
+            extension: Some(extension.to_owned().into()),
+            ..AssetOptions::NONE
+        };
+        Self {
+            id: AssetId::new("topcoat:public", url, &options),
+            path,
+            options,
+        }
+    }
+
     /// The number of bytes [`encode`](Self::encode) writes for a declaration.
     #[doc(hidden)]
     #[must_use]

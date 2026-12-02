@@ -1,4 +1,4 @@
-use std::{fs, io, path::Path};
+use std::{collections::BTreeMap, fs, io, path::Path};
 
 use serde::{Deserialize, Serialize};
 
@@ -42,13 +42,17 @@ impl Manifest {
     pub fn parse(toml_str: &str) -> Result<Self, ParseManifestError> {
         let manifest: Manifest = toml::from_str(toml_str)?;
 
-        if manifest.version != MANIFEST_VERSION {
+        manifest.validate_version()?;
+        Ok(manifest)
+    }
+
+    fn validate_version(&self) -> Result<(), ParseManifestError> {
+        if self.version != MANIFEST_VERSION {
             return Err(ParseManifestError::UnsupportedVersion {
-                found: manifest.version,
+                found: self.version,
             });
         }
-
-        Ok(manifest)
+        Ok(())
     }
 
     /// Serialize the manifest to TOML and write it to `path`.
@@ -61,6 +65,65 @@ impl Manifest {
         let toml_str = toml::to_string_pretty(self).map_err(io::Error::other)?;
         fs::write(path, toml_str)
     }
+}
+
+// Fixed URL aliases are optional in version 1. Manifest remains usable by clients
+// that only need the catalog of content-addressed files.
+#[derive(Deserialize, Serialize)]
+pub(crate) struct BundleManifest {
+    #[serde(flatten)]
+    pub(crate) manifest: Manifest,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) public: BTreeMap<String, AssetId>,
+}
+
+impl BundleManifest {
+    pub(crate) fn load(path: &Path) -> io::Result<Self> {
+        let bundle: Self = toml::from_str(&fs::read_to_string(path)?)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        bundle
+            .manifest
+            .validate_version()
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        for path in bundle.public.keys() {
+            validate_public_path(path)?;
+        }
+        Ok(bundle)
+    }
+}
+
+/// A public file must map to the same literal path in the router and on the static host.
+pub(crate) fn validate_public_path(url: &str) -> io::Result<()> {
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid or reserved public asset path: {url:?}"),
+        )
+    };
+    let path = url.strip_prefix('/').ok_or_else(invalid)?;
+    let first = path.split('/').next().unwrap_or_default();
+    if matches!(
+        first,
+        "__topcoat"
+            | "_topcoat"
+            | "index.html"
+            | "404.html"
+            | "topcoat-sw.js"
+            | ".nojekyll"
+            | ".topcoat-deploy-bundle"
+    ) {
+        return Err(invalid());
+    }
+    for part in path.split('/') {
+        if matches!(part, "" | "." | "..")
+            || !part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
 }
 
 /// One row in a [`Manifest`]: an asset ID, its bundled filename, the SHA-256
@@ -82,4 +145,29 @@ pub enum ParseManifestError {
     /// The manifest reports a format version this build does not support.
     #[error("unsupported manifest version {found} (expected {})", MANIFEST_VERSION)]
     UnsupportedVersion { found: u32 },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_public_paths_that_cannot_round_trip_or_belong_to_the_launcher() {
+        for url in [
+            "/",
+            "relative",
+            "/../file",
+            "//other",
+            "/foo//file",
+            "/a/%2e%2e/b",
+            "/reserved?x",
+            "/{param}",
+            "/topcoat-sw.js",
+            "/index.html",
+            "/__topcoat/config.json",
+        ] {
+            assert!(validate_public_path(url).is_err(), "{url}");
+        }
+        assert!(validate_public_path("/.well-known/assetlinks.json").is_ok());
+    }
 }

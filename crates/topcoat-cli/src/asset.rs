@@ -2,7 +2,7 @@ mod bundle;
 mod clean;
 mod list;
 
-pub(crate) use bundle::run_bundle;
+pub(crate) use bundle::{export_public_files, run_bundle};
 use clap::{Args, Subcommand};
 
 const OUT_SUBDIR: &str = "assets";

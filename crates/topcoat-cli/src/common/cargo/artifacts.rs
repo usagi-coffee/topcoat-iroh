@@ -8,6 +8,7 @@ use serde::Deserialize;
 /// A Cargo artifact message describing a compiled target and its output files.
 #[derive(Deserialize)]
 pub(super) struct Artifact {
+    pub(super) package_id: String,
     target: Target,
     executable: Option<PathBuf>,
     filenames: Vec<PathBuf>,
@@ -75,6 +76,7 @@ mod tests {
 
     fn artifact(crate_types: &[&str], filenames: &[&str]) -> Artifact {
         serde_json::from_value(json!({
+            "package_id": "test",
             "target": { "crate_types": crate_types },
             "executable": null,
             "filenames": filenames,

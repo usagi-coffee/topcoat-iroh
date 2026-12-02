@@ -1,87 +1,212 @@
-// Shared by connection screens rendered with Topcoat and custom browser code.
-import { connectionFragment } from "/__topcoat/fragment.js";
-import { connectionOptions } from "/__topcoat/settings.js";
+// Shared by the generated launcher and custom connection screens.
+import { connectionFragment } from "./fragment.js";
+import { connectionOptions, connectionSettings } from "./settings.js";
+import { get } from "./storage.js";
 
+let installation;
+let fragment;
+let defaults;
 let pending;
+let lastOptions;
 
-export function connect(options) {
+async function installWorker() {
+	const container = navigator.serviceWorker;
+	if (!isSecureContext || !container)
+		throw new Error("Open this launcher over HTTPS (or localhost).");
+	const script = new URL("/topcoat-sw.js", location.href).href;
+	const controlsPage = () => container.controller?.scriptURL === script;
+	if (!navigator.onLine && controlsPage()) return;
+	try {
+		const registration = await container.register(script, {
+			type: "module",
+			scope: "/",
+			updateViaCache: "none",
+		});
+		const installing = registration.installing ?? registration.waiting;
+		if (installing) {
+			await new Promise((resolve, reject) => {
+				const changed = () => {
+					if (!["activated", "redundant"].includes(installing.state)) return;
+					installing.removeEventListener("statechange", changed);
+					if (installing.state === "activated") resolve();
+					else reject(new Error("Could not install the launcher"));
+				};
+				installing.addEventListener("statechange", changed);
+				changed();
+			});
+		}
+	} catch (error) {
+		// An update check may fail offline while the installed worker still works.
+		if (!controlsPage()) throw error;
+	}
+	if (!controlsPage()) {
+		await new Promise((resolve) => {
+			const changed = () => {
+				if (!controlsPage()) return;
+				container.removeEventListener("controllerchange", changed);
+				resolve();
+			};
+			container.addEventListener("controllerchange", changed);
+			changed();
+		});
+	}
+}
+
+function prepareWorker() {
+	installation ??= installWorker().catch((error) => {
+		installation = undefined;
+		throw error;
+	});
+	return installation;
+}
+
+function fixedDestination() {
+	return Boolean(
+		document.querySelector("script[data-topcoat-fixed-destination]"),
+	);
+}
+
+async function readDefaults() {
+	// Read files through the installed worker so they come from the same bundle.
+	await prepareWorker();
+	const response = await fetch("/__topcoat/config.json", { cache: "no-store" });
+	if (!response.ok) throw new Error("Cannot load connection config");
+	const config = await response.json();
+	const saved = (await get("connection")) ?? {
+		endpoint: (await get("endpoint")) ?? "",
+	};
+	const fixed = fixedDestination();
+	const settings = connectionSettings(fragment, config, saved, {
+		fixedDestination: fixed,
+		recovery: Boolean(document.querySelector('meta[name="topcoat-recovery"]')),
+	});
+	return {
+		settings,
+		fromLink: fragment.present && (!fixed || fragment.secret !== null),
+		wasConnected:
+			Boolean(saved.endpoint || saved.ticket) &&
+			settings.endpoint === (saved.endpoint ?? "") &&
+			settings.ticket === (saved.ticket ?? ""),
+	};
+}
+
+export function prepareLauncher() {
+	if (!fragment) {
+		fragment = connectionFragment(location.href);
+		if (fragment.present)
+			history.replaceState(history.state, "", fragment.href);
+	}
+	defaults ??= readDefaults().catch((error) => {
+		defaults = undefined;
+		throw error;
+	});
+	return defaults;
+}
+
+export function formSettings(options, selected, fixed = false) {
+	const endpoint = fixed ? "" : (options.endpoint?.trim() ?? "");
+	const ticket = fixed ? "" : (options.ticket?.trim() ?? "");
+	const override = Boolean(endpoint || ticket);
+	const sameDestination =
+		!override || (endpoint === selected.endpoint && ticket === selected.ticket);
+	return connectionOptions({
+		endpoint: override ? endpoint : selected.endpoint,
+		ticket: override ? ticket : selected.ticket,
+		secret: options.secret ?? (sameDestination ? selected.secret : ""),
+	});
+}
+
+export function setState(state, message) {
+	document.dispatchEvent(
+		new CustomEvent("topcoat:launcher-state", {
+			detail: { state, message },
+		}),
+	);
+}
+
+export function connect(options = {}) {
 	if (pending)
 		return Promise.reject(new Error("A connection is already pending"));
+	lastOptions = options;
 	pending = configureOptions(options).finally(() => {
 		pending = undefined;
 	});
 	return pending;
 }
 
-async function configureOptions(options) {
-	const endpoint = options.endpoint ?? "";
-	const ticket = options.ticket ?? "";
-	if (typeof endpoint !== "string" || typeof ticket !== "string")
-		throw new Error("Connection fields must be strings");
-	if (!endpoint.trim() && !ticket.trim()) {
-		const response = await fetch("/__topcoat/config.json", {
-			cache: "no-store",
-		});
-		if (!response.ok) throw new Error("Cannot load connection config");
-		const config = await response.json();
-		options = {
-			endpoint: config.endpoint ?? "",
-			ticket: config.ticket ?? "",
-			secret: options.secret ?? "",
-		};
-	}
-	return configure(connectionOptions(options));
+export function retry() {
+	return connect(lastOptions);
 }
 
-async function configure({ endpoint, ticket, secret }) {
-	if (!isSecureContext || !navigator.serviceWorker)
-		throw new Error("Open this launcher over HTTPS (or localhost).");
-	const registered = await navigator.serviceWorker.register("/topcoat-sw.js", {
-		type: "module",
-		scope: "/",
-		updateViaCache: "none",
-	});
-	const installing = registered.installing ?? registered.waiting;
-	if (installing && installing.state !== "activated") {
-		await new Promise((resolve, reject) => {
-			const changed = () => {
-				if (
-					installing.state !== "activated" &&
-					installing.state !== "redundant"
-				)
-					return;
-				installing.removeEventListener("statechange", changed);
-				if (installing.state === "activated") resolve();
-				else reject(new Error("The launcher service worker could not start"));
-			};
-			installing.addEventListener("statechange", changed);
-			changed();
-		});
-	}
-	const registration = await navigator.serviceWorker.ready;
-	if (!navigator.serviceWorker.controller) {
-		await new Promise((resolve) =>
-			navigator.serviceWorker.addEventListener("controllerchange", resolve, {
-				once: true,
-			}),
+async function configureOptions(options) {
+	let failure = "error";
+	try {
+		setState("connecting");
+		if (!navigator.onLine)
+			throw new Error("Offline. Reconnect to open the app.");
+		let settings;
+		const fixed = fixedDestination();
+		if (
+			!fixed &&
+			(options.endpoint?.trim() || options.ticket?.trim()) &&
+			options.secret !== undefined
+		) {
+			// A fully specified connection also works without a bundled destination.
+			settings = connectionOptions(options);
+			await prepareWorker();
+		} else {
+			const { settings: selected } = await prepareLauncher();
+			settings = formSettings(options, selected, fixed);
+		}
+		if (
+			document.querySelector("script[data-topcoat-require-identity]") &&
+			!settings.secret
+		) {
+			failure = "needs-identity";
+			throw new Error("Enter your client identity to connect.");
+		}
+		return await configure(settings);
+	} catch (error) {
+		setState(
+			navigator.onLine ? (error.state ?? failure) : "offline",
+			String(error),
 		);
+		throw error;
 	}
+}
+
+function configure(settings) {
 	return new Promise((resolve, reject) => {
 		const channel = new MessageChannel();
 		const timeout = setTimeout(() => {
 			channel.port1.close();
-			reject(new Error("Connection timed out. Check that the app is running."));
+			reject(
+				Object.assign(
+					new Error("Connection timed out. Check that the app is running."),
+					{ state: "peer-unreachable" },
+				),
+			);
 		}, 45_000);
 		channel.port1.onmessage = ({ data }) => {
 			clearTimeout(timeout);
 			channel.port1.close();
-			if (data.error) reject(new Error(data.error));
+			if (data.error)
+				reject(Object.assign(new Error(data.error), { state: data.state }));
 			else resolve({ endpointId: data.endpointId });
 		};
-		registration.active.postMessage(
-			{ type: "configure", endpoint, ticket, secret },
-			[channel.port2],
-		);
+		try {
+			const worker = navigator.serviceWorker.controller;
+			if (worker?.scriptURL !== new URL("/topcoat-sw.js", location.href).href)
+				throw new Error(
+					"The launcher is no longer controlling this page. Reload to reconnect.",
+				);
+			worker.postMessage({ type: "configure", ...settings }, [channel.port2]);
+		} catch (error) {
+			clearTimeout(timeout);
+			channel.port1.close();
+			channel.port2.close();
+			reject(error);
+		}
 	});
 }
 

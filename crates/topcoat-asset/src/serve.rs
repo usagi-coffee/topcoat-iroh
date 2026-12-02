@@ -11,18 +11,18 @@ use topcoat_router::{
 
 use crate::BundledAsset;
 
-/// URL prefix every application-served asset is hosted under.
+/// URL prefix for content-addressed asset files.
 pub(crate) const ASSET_ROUTE_PREFIX: &str = "/_topcoat/assets";
 
-/// `Cache-Control` applied to every served asset. Bundled filenames carry a
+/// `Cache-Control` for content-addressed assets. Bundled filenames carry a
 /// content hash, so their contents never change for a given URL.
 const CACHE_CONTROL_VALUE: HeaderValue =
     HeaderValue::from_static("public, max-age=31536000, immutable");
 
 /// A [`Route`] that serves a single bundled asset from disk.
 ///
-/// Reads the file on demand and sets its `Content-Type` and immutable
-/// `Cache-Control` headers.
+/// Reads the file on demand. Hashed asset URLs are immutable. Fixed public
+/// URLs ask clients to revalidate their cached copy.
 #[derive(Debug, Clone)]
 pub struct AssetRoute {
     /// The identity of this route's handler.
@@ -33,6 +33,7 @@ pub struct AssetRoute {
     file: FsPathBuf,
     /// Content type specified in the manifest.
     content_type: HeaderValue,
+    cache_control: HeaderValue,
 }
 
 impl AssetRoute {
@@ -45,6 +46,24 @@ impl AssetRoute {
     #[must_use]
     #[track_caller]
     pub fn new(dir: &std::path::Path, asset: &BundledAsset) -> Self {
+        Self::at(
+            dir,
+            asset,
+            &format!("{ASSET_ROUTE_PREFIX}/{}", asset.encoded_name()),
+            CACHE_CONTROL_VALUE,
+        )
+    }
+
+    pub(crate) fn public(dir: &std::path::Path, asset: &BundledAsset, url: &str) -> Self {
+        Self::at(dir, asset, url, HeaderValue::from_static("no-cache"))
+    }
+
+    fn at(
+        dir: &std::path::Path,
+        asset: &BundledAsset,
+        url: &str,
+        cache_control: HeaderValue,
+    ) -> Self {
         let name = asset.name();
         let content_type = HeaderValue::from_str(asset.content_type()).unwrap_or_else(|_| {
             panic!(
@@ -55,7 +74,8 @@ impl AssetRoute {
         });
         Self {
             id: RouteId::new(),
-            path: Path::new(&format!("{ASSET_ROUTE_PREFIX}/{}", asset.encoded_name())).to_owned(),
+            path: Path::new(url).to_owned(),
+            cache_control,
             file: dir.join(name),
             content_type,
         }
@@ -81,7 +101,7 @@ impl Route for AssetRoute {
                 let mut response = Response::new(Body::from(bytes));
                 let headers = response.headers_mut();
                 headers.insert(CONTENT_TYPE, self.content_type.clone());
-                headers.insert(CACHE_CONTROL, CACHE_CONTROL_VALUE);
+                headers.insert(CACHE_CONTROL, self.cache_control.clone());
                 response
             } else {
                 let mut response = Response::new(Body::empty());

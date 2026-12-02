@@ -77,6 +77,9 @@ impl RouterBuilderAssetExt for RouterBuilder {
                         builder = builder.route(AssetRoute::new(dir, asset));
                     }
                 }
+                for (url, asset) in config.catalog.public_files() {
+                    builder = builder.route(AssetRoute::public(dir, asset, url));
+                }
                 builder
             }
             Host::External { .. } => self,
@@ -162,6 +165,42 @@ mod tests {
         assert_eq!(parts.status, StatusCode::OK);
         let content_type = parts.headers.get(CONTENT_TYPE).unwrap();
         assert!(content_type == "image/svg+xml" || content_type == "text/plain");
+    }
+
+    #[cfg(feature = "bundler")]
+    #[test]
+    fn public_files_have_stable_routes_and_mutable_cache_headers() {
+        use std::collections::BTreeMap;
+
+        use http::header::CACHE_CONTROL;
+
+        use crate::{Bundler, BundlerConfig};
+
+        let root = temp_dir("public-file");
+        let out = root.join("assets");
+        let source = root.join("input");
+        let url = "/.well-known/assetlinks.json";
+        let public_files = BTreeMap::from([(url.to_owned(), source.clone())]);
+        let bundler = Bundler::new(&BundlerConfig::new().cache_dir(root.join("cache")));
+        for content in ["[]", "[{}]"] {
+            fs::write(&source, content).unwrap();
+            bundler
+                .bundle_with_public(&[], &out, &public_files)
+                .unwrap();
+            let bundle = AssetBundle::load_dir(&out).unwrap();
+            let (_, asset) = bundle.catalog().public_files().next().unwrap();
+            assert_eq!(fs::read_to_string(out.join(asset.name())).unwrap(), content);
+            let router = Router::builder().assets(bundle).build();
+            let parts = get(&router, url);
+            assert_eq!(parts.status, StatusCode::OK);
+            assert_eq!(parts.headers[CONTENT_TYPE], "application/json");
+            assert_eq!(parts.headers[CACHE_CONTROL], "no-cache");
+        }
+        bundler.bundle(&[], &out).unwrap();
+        let router = Router::builder()
+            .assets(AssetBundle::load_dir(out).unwrap())
+            .build();
+        assert_eq!(get(&router, url).status, StatusCode::NOT_FOUND);
     }
 
     #[cfg(all(feature = "bundler", not(windows)))]

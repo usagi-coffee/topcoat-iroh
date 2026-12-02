@@ -10,11 +10,12 @@ use clap::Args;
 use tokio::process::Command;
 
 use crate::{
-    asset::run_bundle,
+    asset::{export_public_files, run_bundle},
     common::cargo::{BuildError, BuildFlags, BuildOpts, Metadata},
 };
 
 mod identity;
+mod precache;
 
 mod embedded {
     include!(concat!(env!("OUT_DIR"), "/iroh_bundle.rs"));
@@ -88,7 +89,8 @@ async fn run(args: BundleCommand) -> Result<(), Error> {
     )?;
     build.iroh = Some(serde_json::to_string(&identity)?);
     println!("building server...");
-    let (exe, bytes) = build.build_and_read(|_, _| {}).await.map_err(build_error)?;
+    let (built, bytes) = build.build_and_read(|_, _| {}).await.map_err(build_error)?;
+    let exe = built.path;
     let profile_dir = exe.parent().ok_or("executable has no parent directory")?;
     let out = std::path::absolute(args.out.as_deref().unwrap_or(profile_dir))?;
     let beside_executable = out == profile_dir;
@@ -106,7 +108,13 @@ async fn run(args: BundleCommand) -> Result<(), Error> {
     let bundle = staging.path().join("bundle");
     let launcher = bundle.join("launcher");
     fs::create_dir_all(&bundle)?;
-    run_bundle(&exe, &bytes, Some(bundle.join("assets"))).await?;
+    run_bundle(
+        &exe,
+        &bytes,
+        Some(bundle.join("assets")),
+        Some(&built.package_id),
+    )
+    .await?;
     let executable_name = exe.file_name().ok_or("executable has no name")?;
     if !beside_executable {
         fs::copy(&exe, bundle.join(executable_name))?;
@@ -146,7 +154,7 @@ async fn run(args: BundleCommand) -> Result<(), Error> {
         fs::create_dir_all(launcher.join("__topcoat"))?;
         if custom_launcher {
             println!("rendering launcher...");
-            run_bundle(&exe, &bytes, Some(launcher.join("__topcoat/assets"))).await?;
+            run_bundle(&exe, &bytes, Some(launcher.join("__topcoat/assets")), None).await?;
             let mut export = Command::new(&exe);
             export.env(
                 "TOPCOAT_LAUNCHER_ENDPOINT",
@@ -168,14 +176,6 @@ async fn run(args: BundleCommand) -> Result<(), Error> {
                     return Err("launcher was not exported; call topcoat::launcher::export_if_requested before server startup".into());
                 }
             }
-        } else {
-            let (_, html) = embedded::LAUNCHER
-                .iter()
-                .find(|(name, _)| *name == "bootstrap.html")
-                .ok_or("missing embedded bootstrap")?;
-            for path in ["index.html", "404.html", "__topcoat/index.html"] {
-                fs::write(launcher.join(path), html)?;
-            }
         }
         fs::write(
             launcher.join("__topcoat/config.json"),
@@ -185,13 +185,19 @@ async fn run(args: BundleCommand) -> Result<(), Error> {
         for (name, bytes) in embedded::LAUNCHER {
             match *name {
                 "topcoat-sw.js" => fs::write(launcher.join(name), bytes)?,
-                "bootstrap.js" | "fragment.js" | "settings.js" | "connect.js" | "storage.js"
-                | "transport.js" => {
+                name if Path::new(name).extension().is_some_and(|ext| ext == "js")
+                    && name != "launcher.js" =>
+                {
                     fs::write(launcher.join("__topcoat").join(name), bytes)?;
                 }
                 _ => {}
             }
         }
+        export_public_files(&bundle.join("assets"), &launcher)?;
+        if !custom_launcher {
+            write_bootstrap(&launcher)?;
+        }
+        precache::write(&launcher)?;
         fs::write(launcher.join(".nojekyll"), "")?;
         fs::write(launcher.join(MARKER), "1\n")?;
     }
@@ -211,6 +217,23 @@ async fn run(args: BundleCommand) -> Result<(), Error> {
         println!("Publish launcher/ at the root of a dedicated HTTPS origin.");
     }
     println!("Run the server executable with its assets directory beside it.");
+    Ok(())
+}
+
+fn write_bootstrap(launcher: &Path) -> Result<(), Error> {
+    let (_, template) = embedded::LAUNCHER
+        .iter()
+        .find(|(name, _)| *name == "bootstrap.html")
+        .ok_or("missing embedded bootstrap")?;
+    let manifest = if launcher.join("manifest.webmanifest").is_file() {
+        r#"<link rel="manifest" href="/manifest.webmanifest">"#
+    } else {
+        ""
+    };
+    let html = std::str::from_utf8(template)?.replace("<!-- web manifest -->", manifest);
+    for path in ["index.html", "404.html", "__topcoat/index.html"] {
+        fs::write(launcher.join(path), &html)?;
+    }
     Ok(())
 }
 
@@ -360,6 +383,25 @@ fn publish_entries(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bootstrap_links_the_declared_web_manifest_on_every_entry_path() {
+        let out = tempfile::tempdir().unwrap();
+        fs::create_dir(out.path().join("__topcoat")).unwrap();
+        for present in [false, true] {
+            if present {
+                fs::write(out.path().join("manifest.webmanifest"), "{}").unwrap();
+            }
+            write_bootstrap(out.path()).unwrap();
+            for entry in ["index.html", "404.html", "__topcoat/index.html"] {
+                let html = fs::read_to_string(out.path().join(entry)).unwrap();
+                assert_eq!(
+                    html.contains(r#"rel="manifest" href="/manifest.webmanifest""#),
+                    present
+                );
+            }
+        }
+    }
 
     #[test]
     fn failed_profile_publish_restores_assets_and_preserves_cargo_files() {

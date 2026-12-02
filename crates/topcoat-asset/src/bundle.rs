@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{AssetCatalog, AssetId, BundledAsset, MANIFEST_NAME, Manifest};
+use crate::{AssetCatalog, AssetId, BundledAsset, MANIFEST_NAME, manifest::BundleManifest};
 
 /// A directory of bundled files and the catalog used to look them up.
 ///
@@ -59,11 +59,18 @@ impl AssetBundle {
     /// reports an unsupported version.
     pub fn load_dir(dir: impl AsRef<Path>) -> io::Result<Self> {
         let dir = dir.as_ref().to_path_buf();
-        let manifest = Manifest::load(dir.join(MANIFEST_NAME))?;
-        Ok(Self {
-            dir,
-            catalog: manifest.into(),
-        })
+        let bundle = BundleManifest::load(&dir.join(MANIFEST_NAME))?;
+        let mut catalog = AssetCatalog::from(bundle.manifest);
+        for id in bundle.public.values() {
+            if catalog.get(*id).is_none() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "public asset missing from catalog",
+                ));
+            }
+        }
+        catalog.public = bundle.public;
+        Ok(Self { dir, catalog })
     }
 
     /// Directory the bundle was loaded from.

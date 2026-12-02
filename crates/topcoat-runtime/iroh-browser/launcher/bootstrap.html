@@ -4,9 +4,11 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Opening app</title>
+    <!-- web manifest -->
     <script type="module" src="/__topcoat/bootstrap.js"></script>
 </head>
 <body>
-    <p role="status">Connecting...</p>
+    <p role="status" data-topcoat-status>Connecting...</p>
+    <button type="button" data-topcoat-retry data-topcoat-when="peer-unreachable offline error" hidden>Retry</button>
 </body>
 </html>

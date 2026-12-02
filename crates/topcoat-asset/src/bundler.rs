@@ -4,10 +4,10 @@ mod error;
 mod event;
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fmt::Write as _,
     fs, io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering},
     thread,
 };
@@ -19,7 +19,9 @@ pub use event::*;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    AssetError, AssetId, MANIFEST_NAME, MANIFEST_VERSION, Manifest, ManifestEntry, RawAsset, Source,
+    AssetError, AssetId, MANIFEST_NAME, MANIFEST_VERSION, Manifest, ManifestEntry, RawAsset,
+    Source,
+    manifest::{BundleManifest, validate_public_path},
 };
 
 /// Scans a built binary for `asset!` declarations and
@@ -68,6 +70,21 @@ impl Bundler {
     /// Assets with the same output filename must have the same content type.
     /// Otherwise, returns [`BundleError::ConflictingContentTypes`].
     pub fn bundle(&self, binary: &[u8], out_dir: impl AsRef<Path>) -> BundleResult {
+        self.bundle_with_public(binary, out_dir, &BTreeMap::new())
+    }
+
+    /// Also publishes the declared local files at fixed site-root paths.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::bundle`], or an error for an invalid
+    /// public URL or a file/directory collision in the declared paths.
+    pub fn bundle_with_public(
+        &self,
+        binary: &[u8],
+        out_dir: impl AsRef<Path>,
+        files: &BTreeMap<String, PathBuf>,
+    ) -> BundleResult {
         let out_dir = out_dir.as_ref();
         fs::create_dir_all(out_dir).map_err(|source| AssetError::ManifestIo {
             path: out_dir.to_path_buf(),
@@ -91,7 +108,30 @@ impl Bundler {
             }
         };
 
-        let assets = RawAsset::find_in_binary(binary);
+        let mut assets = RawAsset::find_in_binary(binary);
+        let mut public = BTreeMap::new();
+        for (url, file) in files {
+            validate_public_path(url).map_err(BundleError::PublicAsset)?;
+            if Path::new(url)
+                .ancestors()
+                .skip(1)
+                .filter_map(Path::to_str)
+                .any(|p| files.contains_key(p))
+            {
+                return Err(BundleError::PublicAsset(io::Error::other(format!(
+                    "public path {url} has a file as a parent"
+                ))));
+            }
+            let source = file.to_str().ok_or_else(|| {
+                BundleError::PublicAsset(io::Error::other(format!(
+                    "public asset source is not UTF-8: {}",
+                    file.display()
+                )))
+            })?;
+            let asset = RawAsset::public(url, source.to_owned());
+            public.insert(url.clone(), asset.id());
+            assets.push(asset);
+        }
         self.events.emit(&BundleEvent::Scanned {
             count: assets.len(),
         });
@@ -141,8 +181,10 @@ impl Bundler {
             version: MANIFEST_VERSION,
             assets: entries,
         };
-        manifest
-            .save(&manifest_path)
+        let bundle = BundleManifest { manifest, public };
+        toml::to_string_pretty(&bundle)
+            .map_err(io::Error::other)
+            .and_then(|contents| fs::write(&manifest_path, contents))
             .map_err(|source| AssetError::ManifestIo {
                 path: manifest_path,
                 source,

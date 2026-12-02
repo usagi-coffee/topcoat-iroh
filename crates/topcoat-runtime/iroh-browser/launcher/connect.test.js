@@ -1,0 +1,207 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { connect, formSettings, retry } from "./connect.js";
+import {
+	connectionSettings,
+	initialAction,
+	restoreDestination,
+} from "./settings.js";
+
+test("a key-only form uses the selected destination", () => {
+	const selected = { endpoint: "", ticket: "ticket", secret: "first" };
+	assert.deepEqual(formSettings({ secret: "second" }, selected), {
+		endpoint: "",
+		ticket: "ticket",
+		secret: "second",
+	});
+	assert.deepEqual(formSettings({}, selected), selected);
+	assert.equal(formSettings({ secret: "" }, selected).secret, "");
+});
+
+test("changing destinations clears the previous identity", () => {
+	const selected = { endpoint: "one", ticket: "", secret: "its-key" };
+	assert.deepEqual(formSettings({ ticket: "two" }, selected), {
+		endpoint: "",
+		ticket: "two",
+		secret: "",
+	});
+	assert.equal(formSettings({ endpoint: " one " }, selected).secret, "its-key");
+});
+
+test("connection errors distinguish validation, missing identity, and a failed peer", async () => {
+	const document = new EventTarget();
+	let requireIdentity = false;
+	document.querySelector = (selector) =>
+		selector === "script[data-topcoat-require-identity]" && requireIdentity;
+	const states = [];
+	document.addEventListener("topcoat:launcher-state", ({ detail }) =>
+		states.push(detail.state),
+	);
+	const attempts = [];
+	let response = { error: "invalid key" };
+	const worker = {
+		scriptURL: "https://home.test/topcoat-sw.js",
+		postMessage(settings, [reply]) {
+			attempts.push(settings);
+			reply.postMessage(response);
+			reply.close();
+		},
+	};
+	const browser = {
+		onLine: true,
+		serviceWorker: {
+			controller: worker,
+			register: async () => ({}),
+		},
+	};
+	Object.defineProperties(globalThis, {
+		document: { configurable: true, value: document },
+		isSecureContext: { configurable: true, value: true },
+		location: { configurable: true, value: new URL("https://home.test/clock") },
+		navigator: { configurable: true, value: browser },
+	});
+
+	await assert.rejects(connect({ endpoint: "peer", secret: "key" }));
+	assert.equal(states.at(-1), "error");
+	response = { error: "connection failed", state: "peer-unreachable" };
+	await assert.rejects(retry());
+	assert.equal(states.at(-1), "peer-unreachable");
+	assert.deepEqual(attempts[1], attempts[0]);
+
+	requireIdentity = true;
+	await assert.rejects(connect({ endpoint: "peer", secret: "" }));
+	assert.equal(states.at(-1), "needs-identity");
+	assert.equal(attempts.length, 2);
+	browser.onLine = false;
+	await assert.rejects(retry());
+	assert.equal(states.at(-1), "offline");
+	assert.equal(attempts.length, 2);
+});
+
+test("an unpaired interactive screen still waits when connectivity returns", () => {
+	const manual = { mode: "custom", pathname: "/clock", recovery: "offline" };
+	const selection = {
+		settings: { endpoint: "home", secret: "" },
+		wasConnected: false,
+	};
+	assert.equal(initialAction(manual, selection), "ready");
+	assert.equal(
+		initialAction({ ...manual, requireIdentity: true }, selection),
+		"needs-identity",
+	);
+});
+
+test("recovered deep links wait for retry even with automatic connection", () => {
+	const welcome = {
+		mode: "auto",
+		pathname: "/clock",
+		recovery: "peer-unreachable",
+	};
+	const selection = {
+		settings: { endpoint: "home", secret: "key" },
+		wasConnected: true,
+	};
+	assert.equal(initialAction(welcome, selection), "peer-unreachable");
+	assert.equal(
+		initialAction(welcome, { ...selection, fromLink: true }),
+		"connect",
+	);
+	assert.equal(
+		initialAction({ ...welcome, recovery: null }, selection),
+		"connect",
+	);
+});
+
+test("fixed destinations apply to both connection links and form submissions", () => {
+	const config = { endpoint: "home" };
+	const saved = { endpoint: "home", secret: "home-key" };
+	const link = { endpoint: null, ticket: "other", secret: null };
+	const selected = connectionSettings(link, config, saved, {
+		fixedDestination: true,
+	});
+	assert.deepEqual(selected, {
+		endpoint: "home",
+		ticket: "",
+		secret: "home-key",
+	});
+	assert.deepEqual(formSettings({ ticket: "other" }, selected, true), selected);
+	assert.equal(
+		formSettings({ endpoint: "other", secret: "new-key" }, selected, true)
+			.secret,
+		"new-key",
+	);
+	assert.equal(
+		connectionSettings({ ...link, secret: "from-link" }, config, saved, {
+			fixedDestination: true,
+		}).secret,
+		"from-link",
+	);
+	assert.equal(
+		connectionSettings(link, { ticket: "new-home" }, saved, {
+			fixedDestination: true,
+		}).secret,
+		"",
+	);
+	assert.throws(() =>
+		connectionSettings(link, {}, saved, { fixedDestination: true }),
+	);
+});
+
+test("recovery chooses the saved peer and key even when the bundle has a different default", () => {
+	const link = { endpoint: null, ticket: null, secret: null };
+	const config = { endpoint: "bundled" };
+	const saved = { endpoint: "", ticket: "last-peer", secret: "last-key" };
+	const recovery = { recovery: true };
+	assert.deepEqual(connectionSettings(link, config, saved, recovery), saved);
+	const bundled = { endpoint: "bundled", ticket: "", secret: "" };
+	assert.deepEqual(connectionSettings(link, config, saved), bundled);
+	assert.deepEqual(
+		connectionSettings(link, config, saved, {
+			...recovery,
+			fixedDestination: true,
+		}),
+		bundled,
+	);
+	assert.deepEqual(
+		connectionSettings(
+			{ ...link, endpoint: "from-link" },
+			config,
+			saved,
+			recovery,
+		),
+		{
+			endpoint: "from-link",
+			ticket: "",
+			secret: "",
+		},
+	);
+});
+
+test("a recovered form replaces its untouched destination and keeps the key out of its fields", () => {
+	const fields = [
+		{ name: "endpoint", value: "bundled", defaultValue: "bundled" },
+		{ name: "ticket", value: "", defaultValue: "" },
+		{ name: "secret", value: "", defaultValue: "" },
+	];
+	const settings = {
+		endpoint: "",
+		ticket: "saved-ticket",
+		secret: "saved-key",
+	};
+	const edited = new WeakSet();
+	restoreDestination(fields, settings, edited);
+	assert.deepEqual(
+		fields.map((field) => field.value),
+		["", "saved-ticket", ""],
+	);
+	assert.equal(fields[1].defaultValue, "saved-ticket");
+
+	fields[1].value = "typed-ticket";
+	edited.add(fields[1]);
+	restoreDestination(fields, { endpoint: "other", ticket: "" }, edited);
+	assert.deepEqual(
+		fields.map((field) => field.value),
+		["", "typed-ticket", ""],
+	);
+});

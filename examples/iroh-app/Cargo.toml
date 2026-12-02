@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
+[package.metadata.topcoat.public]
+"/manifest.webmanifest" = "manifest.webmanifest"
+
 [dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "signal"] }
 topcoat = { workspace = true, features = ["launcher"] }

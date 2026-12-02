@@ -167,9 +167,7 @@ jobs:
       - run: yarn build
       - run: git diff --exit-code -- dist/index.js dist/coherence.js
       - run: yarn test
-      - run: node ../iroh-browser/launcher/transport.test.js
-      - run: node ../iroh-browser/launcher/fragment.test.js
-      - run: node ../iroh-browser/launcher/settings.test.js
+      - run: node --test ../iroh-browser/launcher/*.test.js
 
   dev:
     name: dev

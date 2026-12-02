@@ -9,6 +9,8 @@ pub type BundleResult = core::result::Result<(), BundleError>;
 /// Errors that can occur while bundling assets out of a binary.
 #[derive(Debug, thiserror::Error)]
 pub enum BundleError {
+    #[error("invalid public file declaration: {0}")]
+    PublicAsset(#[source] io::Error),
     #[error(transparent)]
     Asset(#[from] AssetError),
     #[error("io error for cached asset at {}: {source}", path.display())]

@@ -2,9 +2,13 @@
 // cannot resolve; they degrade to plain text instead of failing the build.
 #![cfg_attr(not(feature = "serve"), allow(rustdoc::broken_intra_doc_links))]
 
-use std::fmt;
 #[cfg(feature = "serve")]
 use std::path::PathBuf;
+use std::{
+    collections::HashSet,
+    fmt,
+    sync::{Arc, Mutex},
+};
 
 use topcoat_core::{
     context::{Cx, try_context},
@@ -15,7 +19,7 @@ use topcoat_core::{
 use crate::AssetBundle;
 #[cfg(feature = "serve")]
 use crate::serve::ASSET_ROUTE_PREFIX;
-use crate::{Asset, AssetCatalog, BundledAsset};
+use crate::{Asset, AssetCatalog, AssetId, BundledAsset};
 
 /// Where the bundled assets are hosted.
 #[derive(Debug, Clone)]
@@ -41,6 +45,7 @@ pub(crate) enum Host {
 pub struct AssetConfig {
     pub(crate) catalog: AssetCatalog,
     pub(crate) host: Host,
+    used: Option<Arc<Mutex<HashSet<AssetId>>>>,
 }
 
 impl AssetConfig {
@@ -57,6 +62,7 @@ impl AssetConfig {
         Self {
             catalog,
             host: Host::Serve { dir },
+            used: None,
         }
     }
 
@@ -86,6 +92,7 @@ impl AssetConfig {
         Self {
             catalog: assets.into(),
             host: Host::External { base_url },
+            used: None,
         }
     }
 
@@ -99,7 +106,20 @@ impl AssetConfig {
     /// Look up the bundled file for an [`Asset`] in the catalog.
     #[must_use]
     pub fn get(&self, asset: Asset) -> Option<&BundledAsset> {
-        self.catalog.get(asset.id())
+        let id = asset.id();
+        let bundled = self.catalog.get(id)?;
+        if let Some(used) = &self.used {
+            used.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(id);
+        }
+        Some(bundled)
+    }
+
+    /// Records assets resolved while rendering a static launcher.
+    #[doc(hidden)]
+    pub fn track_usage(&mut self, used: Arc<Mutex<HashSet<AssetId>>>) {
+        self.used = Some(used);
     }
 
     /// The base URL used to resolve asset URLs, without a trailing `/`.
@@ -338,6 +358,7 @@ content_type = "image/png"
             host: Host::Serve {
                 dir: PathBuf::new(),
             },
+            used: None,
         };
 
         assert_eq!(

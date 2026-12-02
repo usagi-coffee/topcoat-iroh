@@ -1,5 +1,7 @@
 use std::{
+    collections::BTreeMap,
     error::Error,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -20,12 +22,12 @@ pub(super) struct BundleArgs {
 }
 
 pub(super) async fn run(args: BundleArgs) {
-    let (exe, bytes) = BuildOpts::from(args.build)
+    let (target, bytes) = BuildOpts::from(args.build)
         .build_and_read(|_, _| {})
         .await
         .unwrap_or_else(|e| e.print_and_exit());
 
-    let out_dir = match run_bundle(&exe, &bytes, args.out).await {
+    let out_dir = match run_bundle(&target.path, &bytes, args.out, Some(&target.package_id)).await {
         Ok(path) => path,
         Err(error) => {
             eprintln!(
@@ -39,19 +41,26 @@ pub(super) async fn run(args: BundleArgs) {
     println!("bundled assets into {}", out_dir.display());
 }
 
-/// Bundles assets declared in the executable.
-///
-/// `bytes` must contain the file at `exe`. Writes the bundle to `out_override`, or to
-/// `assets` beside the executable by default. Keeping bundles beside their executable
-/// prevents builds with different asset IDs from sharing the wrong bundle.
+type BundleError = Box<dyn Error + Send + Sync>;
+
+/// Bundles the executable's assets. Pass its Cargo package ID to include fixed
+/// public URLs. Launcher views get their own bundle of hashed assets and share
+/// the public files exported from the application bundle.
 pub(crate) async fn run_bundle(
     exe: &Path,
     bytes: &[u8],
     out_override: Option<PathBuf>,
-) -> Result<PathBuf, Box<dyn Error + Send + Sync>> {
-    let target_dir = Metadata::workspace()
+    public_package_id: Option<&str>,
+) -> Result<PathBuf, BundleError> {
+    let metadata = Metadata::workspace()
         .await
-        .and_then(|metadata| metadata.target_dir())
+        .ok_or("could not read Cargo metadata")?;
+    let public = match public_package_id {
+        Some(id) => metadata.public_files(id)?,
+        None => BTreeMap::new(),
+    };
+    let target_dir = metadata
+        .target_dir()
         .ok_or("could not derive cargo target directory")?;
     let out_dir = match out_override {
         Some(dir) => dir,
@@ -67,8 +76,25 @@ pub(crate) async fn run_bundle(
     let bundle_dir = out_dir.clone();
     tokio::task::spawn_blocking(move || {
         let config = topcoat_asset::BundlerConfig::new().cache_dir(cache_dir);
-        topcoat_asset::Bundler::new(&config).bundle(&bytes, &bundle_dir)
+        topcoat_asset::Bundler::new(&config).bundle_with_public(&bytes, &bundle_dir, &public)
     })
     .await??;
     Ok(out_dir)
+}
+
+/// Publishes fixed-path files from the same bundle as the server.
+pub(crate) fn export_public_files(assets: &Path, launcher: &Path) -> io::Result<()> {
+    let bundle = topcoat_asset::AssetBundle::load_dir(assets)?;
+    for (url, asset) in bundle.catalog().public_files() {
+        let path = launcher.join(&url[1..]);
+        if path.exists() {
+            return Err(io::Error::other(format!(
+                "public asset conflicts with {}",
+                path.display()
+            )));
+        }
+        fs::create_dir_all(path.parent().expect("public file has a parent"))?;
+        fs::copy(assets.join(asset.name()), path)?;
+    }
+    Ok(())
 }

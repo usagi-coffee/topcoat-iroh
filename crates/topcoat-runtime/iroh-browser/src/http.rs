@@ -21,7 +21,8 @@ impl BrowserEndpoint {
     /// # Errors
     ///
     /// Returns an error unless exactly one endpoint or ticket is supplied, if
-    /// that value is invalid, or if the connection fails.
+    /// that value is invalid, or if the connection fails. Connection failures
+    /// reject with a JavaScript Error. Invalid arguments reject with a string.
     #[wasm_bindgen(js_name = connectHttp)]
     pub async fn connect_http(
         &self,
@@ -52,7 +53,7 @@ impl BrowserEndpoint {
             .endpoint
             .connect(address, ALPN)
             .await
-            .map_err(js_error)?;
+            .map_err(|error| JsError::new(&error.to_string()))?;
         Ok(HttpConnection { connection })
     }
 }

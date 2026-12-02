@@ -6600,6 +6600,7 @@ name = "topcoat-cli"
 version = "0.12.1"
 dependencies = [
  "askama",
+ "base64 0.22.1",
  "clap",
  "cliclack",
  "console",
@@ -6613,6 +6614,7 @@ dependencies = [
  "proc-macro2",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
  "syn 3.0.6",
  "tempfile",
  "tokio",

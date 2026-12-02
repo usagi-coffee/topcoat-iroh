@@ -1,9 +1,41 @@
+import { launcherDocument, withRecovery } from "/__topcoat/offline.js";
+import { files, version } from "/__topcoat/precache.js";
 import { connectionOptions } from "/__topcoat/settings.js";
 import { get, set } from "/__topcoat/storage.js";
 import init, {
 	createEndpoint,
 } from "/__topcoat/topcoat_runtime_iroh_browser.js";
 import { forward } from "/__topcoat/transport.js";
+
+const cachePrefix = "topcoat-iroh-launcher-";
+const cacheName = cachePrefix + version;
+
+async function launcherFile(path) {
+	const cache = await caches.open(cacheName);
+	return (await cache.match(path)) ?? fetch(path, { integrity: files[path] });
+}
+
+// Standalone hosts can edit the destination without rebuilding the launcher.
+async function launcherConfig(request) {
+	const path = "/__topcoat/config.json";
+	const cache = await caches.open(cacheName);
+	let response;
+	try {
+		response = await fetch(request, {
+			cache: "no-store",
+			signal: AbortSignal.any([request.signal, AbortSignal.timeout(4_000)]),
+		});
+	} catch (error) {
+		if (request.signal.aborted) throw error;
+		const saved = await cache.match(path);
+		if (!saved) throw error;
+		return saved;
+	}
+	if (response.ok) await cache.put(path, response.clone());
+	return response;
+}
+
+class PeerConnectionError extends Error {}
 
 let bindings;
 let client;
@@ -34,7 +66,11 @@ async function connect({ endpoint, ticket, secret }) {
 		}
 		return connect({ endpoint, ticket, secret });
 	}
-	bindings ??= init().catch((error) => {
+	bindings ??= init({
+		module_or_path: launcherFile(
+			"/__topcoat/topcoat_runtime_iroh_browser_bg.wasm",
+		),
+	}).catch((error) => {
 		bindings = undefined;
 		throw error;
 	});
@@ -56,6 +92,8 @@ async function connect({ endpoint, ticket, secret }) {
 			} catch (error) {
 				await clientEndpoint.close();
 				clientEndpoint.free();
+				if (error instanceof Error)
+					throw new PeerConnectionError(error.message, { cause: error });
 				throw error;
 			}
 		})(),
@@ -69,12 +107,31 @@ async function connect({ endpoint, ticket, secret }) {
 	}
 }
 
-self.addEventListener("install", (event) =>
-	event.waitUntil(self.skipWaiting()),
-);
-self.addEventListener("activate", (event) =>
-	event.waitUntil(self.clients.claim()),
-);
+self.addEventListener("install", (event) => {
+	event.waitUntil(
+		(async () => {
+			const cache = await caches.open(cacheName);
+			await cache.addAll(
+				Object.entries(files).map(
+					([file, integrity]) =>
+						new Request(file, { cache: "reload", integrity }),
+				),
+			);
+			await self.skipWaiting();
+		})(),
+	);
+});
+self.addEventListener("activate", (event) => {
+	event.waitUntil(
+		(async () => {
+			const previous = (await caches.keys()).filter(
+				(name) => name.startsWith(cachePrefix) && name !== cacheName,
+			);
+			await Promise.all(previous.map((name) => caches.delete(name)));
+			await self.clients.claim();
+		})(),
+	);
+});
 let configuring = Promise.resolve();
 self.addEventListener("message", (event) => {
 	if (event.data?.type !== "configure" || !event.source || !event.ports[0])
@@ -87,50 +144,83 @@ self.addEventListener("message", (event) => {
 			await set("connection", settings);
 			event.ports[0].postMessage({ ok: true, endpointId: clientEndpoint.id() });
 		} catch (error) {
-			event.ports[0].postMessage({ error: String(error) });
+			event.ports[0].postMessage({
+				error: String(error),
+				state:
+					error instanceof PeerConnectionError ? "peer-unreachable" : "error",
+			});
 		}
 	});
 	event.waitUntil(configuring);
 });
 
+async function launcher(recovery) {
+	const shell = await launcherFile("/__topcoat/index.html");
+	return {
+		response: await launcherDocument(shell, recovery),
+		finished: Promise.resolve(),
+	};
+}
+
+async function appRequest(request, signal, connected) {
+	const settings = (await get("connection")) ?? {
+		endpoint: (await get("endpoint")) ?? "",
+		ticket: "",
+		secret: "",
+	};
+	const { endpoint, ticket, secret } = settings;
+	if (!endpoint && !ticket) {
+		if (request.method === "GET" && request.mode === "navigate")
+			return launcher();
+		throw new Error("Open the launcher to connect to an app");
+	}
+	const { connection, clientEndpoint } = await connect(
+		connectionOptions(settings),
+	);
+	signal.throwIfAborted();
+	connected?.();
+	let sessionKey = ticket ? `session:ticket:${ticket}` : `session:${endpoint}`;
+	if (secret) sessionKey += `:${clientEndpoint.id()}`;
+	return forward(
+		signal === request.signal ? request : new Request(request, { signal }),
+		connection,
+		{
+			get: () => get(sessionKey),
+			set: (value) => set(sessionKey, value),
+		},
+	);
+}
+
 self.addEventListener("fetch", (event) => {
-	const url = new URL(event.request.url);
-	// Only app resources on this origin belong to the tunnel. The loader,
-	// its config and Wasm, and any explicit external URLs use the network.
+	const request = event.request;
+	const url = new URL(request.url);
+	if (url.origin !== self.location.origin) return;
+	if (request.method === "GET" && url.pathname === "/__topcoat/config.json") {
+		event.respondWith(launcherConfig(request));
+		return;
+	}
 	if (
-		url.origin !== self.location.origin ||
+		(request.method === "GET" || request.method === "HEAD") &&
+		Object.hasOwn(files, url.pathname)
+	) {
+		event.respondWith(
+			launcherFile(url.pathname).then((response) =>
+				request.method === "HEAD" ? new Response(null, response) : response,
+			),
+		);
+		return;
+	}
+	if (
 		url.pathname.startsWith("/__topcoat/") ||
 		url.pathname === "/topcoat-sw.js"
 	)
 		return;
-	const task = (async () => {
-		const settings = (await get("connection")) ?? {
-			endpoint: (await get("endpoint")) ?? "",
-			ticket: "",
-			secret: "",
-		};
-		const { endpoint, ticket, secret } = settings;
-		if (!endpoint && !ticket) {
-			if (event.request.mode === "navigate") {
-				return {
-					response: await fetch("/__topcoat/index.html"),
-					finished: Promise.resolve(),
-				};
-			}
-			throw new Error("Open the launcher to connect to an app");
-		}
-		const { connection, clientEndpoint } = await connect(
-			connectionOptions(settings),
-		);
-		let sessionKey = ticket
-			? `session:ticket:${ticket}`
-			: `session:${endpoint}`;
-		if (secret) sessionKey += `:${clientEndpoint.id()}`;
-		return forward(event.request, connection, {
-			get: () => get(sessionKey),
-			set: (value) => set(sessionKey, value),
-		});
-	})();
+
+	const task = withRecovery(
+		request,
+		(signal, connected) => appRequest(request, signal, connected),
+		launcher,
+	);
 	event.respondWith(
 		task
 			.then(({ response }) => response)

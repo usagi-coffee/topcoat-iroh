@@ -69,7 +69,7 @@ Upload `target/iroh-launcher/` to the root of a dedicated HTTPS origin. A GitHub
 
 Set `__topcoat/config.json` to `{"endpoint":"YOUR_PUBLIC_ENDPOINT_ID"}` for automatic connection. The build script preserves an existing config. You can also open the launcher with `#iroh=YOUR_PUBLIC_ENDPOINT_ID` or enter the address in its form. The worker saves the endpoint and reconnects when it restarts. Open `/__topcoat/index.html` to change the address.
 
-The `/__topcoat/` namespace and `/topcoat-sw.js` belong to the launcher. Other same-origin requests go to the app through Wasm. External URLs remain ordinary browser requests. Failed app requests are never retried against the static host. Failed mutations are not automatically replayed.
+The `/__topcoat/` namespace and `/topcoat-sw.js` belong to the launcher. Declared [public files](../asset.md#fixed-public-urls) also come from the static launcher. Other same-origin requests go to the app through Wasm. External URLs remain ordinary browser requests. If a GET navigation cannot reach the peer, the worker can display the cached launcher at the requested URL. Application responses keep their status. A failed mutation requires a new user action.
 
 Deploy matching JavaScript and Wasm bindings together. If you configure a content security policy, allow the worker, Wasm execution, and relay connections. Service workers require HTTPS, except on localhost.
 
@@ -124,4 +124,4 @@ chromium --headless --remote-debugging-port=9398 --user-data-dir=/tmp/topcoat-ir
 IROH_TEST_MODE=custom IROH_TEST_URL=http://localhost:8080 IROH_TEST_PEER=YOUR_PUBLIC_ENDPOINT_ID IROH_TEST_TICKET=YOUR_SERVER_TICKET node scripts/test-iroh-launcher.mjs
 ```
 
-The test checks initial HTML, assets, procedures, shards, live updates, uploads, form redirects, navigation, and session persistence after a service worker restart. Run the commands in separate terminals while the app and static server remain running.
+The test checks initial HTML, assets, procedures, shards, live updates, uploads, form redirects, navigation, and session persistence after a service worker restart. Run the commands in separate terminals while the app and static server remain running. To exercise offline startup before pairing, use a fresh browser profile with `IROH_TEST_MODE=offline` and the same static launcher URL. This mode needs only the static server.

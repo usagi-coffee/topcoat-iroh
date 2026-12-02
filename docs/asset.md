@@ -72,6 +72,19 @@ Use [`AssetBundle::load_dir`] when you write the bundle to a custom location.
 
 Rendering an [`Asset`] that is missing from the loaded bundle panics. Deploy the binary and bundle from the same build.
 
+# Fixed public URLs
+
+For a web manifest, its icons, or files such as Android's Digital Asset Links, declare the URL and source file in the application package's `Cargo.toml`. Source paths are relative to that Cargo manifest. Use an absolute URL path on the left with letters and digits from ASCII or the characters `-`, `.`, `_`, and `~` in each segment. The launcher reserves its entry documents, worker and framework asset paths.
+
+```toml
+[package.metadata.topcoat.public]
+"/manifest.webmanifest" = "assets/manifest.webmanifest"
+"/icons/home.png" = "assets/home.png"
+"/.well-known/assetlinks.json" = "assets/assetlinks.json"
+```
+
+With `.assets(AssetBundle::load()?)`, the router serves those files at the declared URLs. `topcoat bundle` also writes them at the root of the static launcher and includes them in its offline cache. Both the app and launcher can use `<link rel="manifest" href="/manifest.webmanifest">`. The default launcher includes this link automatically when you declare `/manifest.webmanifest`. Remove any existing GET handler at a URL you move into this table so the router has one owner for that path. An external verifier can fetch a declared file directly from the static host before anyone opens the launcher. Declare only files intended for public access.
+
 # Bundling
 
 During development, `topcoat dev` builds the app and bundles assets after each successful build:

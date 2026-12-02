@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use percent_encoding::{AsciiSet, CONTROLS, PercentEncode, utf8_percent_encode};
 
@@ -19,7 +19,8 @@ impl BundledAsset {
     }
 
     /// The filename encoded as a single URL path segment.
-    pub(crate) fn encoded_name(&self) -> PercentEncode<'_> {
+    #[must_use]
+    pub fn encoded_name(&self) -> PercentEncode<'_> {
         utf8_percent_encode(self.name(), FILENAME)
     }
 
@@ -57,6 +58,7 @@ const FILENAME: &AsciiSet = &CONTROLS
 #[derive(Debug, Default, Clone)]
 pub struct AssetCatalog {
     bundled_assets: HashMap<AssetId, BundledAsset>,
+    pub(crate) public: BTreeMap<String, AssetId>,
 }
 
 impl AssetCatalog {
@@ -64,6 +66,13 @@ impl AssetCatalog {
     #[must_use]
     pub fn get(&self, id: AssetId) -> Option<&BundledAsset> {
         self.bundled_assets.get(&id)
+    }
+
+    /// The fixed public URL paths declared by the application and their bundled files.
+    pub fn public_files(&self) -> impl Iterator<Item = (&str, &BundledAsset)> {
+        self.public
+            .iter()
+            .map(|(url, id)| (url.as_str(), &self.bundled_assets[id]))
     }
 
     /// Iterate over every bundled asset in arbitrary order.
@@ -83,6 +92,7 @@ impl From<AssetBundle> for AssetCatalog {
 impl From<Manifest> for AssetCatalog {
     fn from(manifest: Manifest) -> Self {
         Self {
+            public: BTreeMap::new(),
             bundled_assets: manifest
                 .assets
                 .into_iter()

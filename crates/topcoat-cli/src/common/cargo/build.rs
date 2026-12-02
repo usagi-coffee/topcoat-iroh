@@ -13,6 +13,13 @@ use super::{
     messages::Messages, metadata::Metadata, progress::ProgressScanner, stderr::StderrTail,
 };
 
+/// The owner and path of a linked Cargo target.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BuiltTarget {
+    pub path: PathBuf,
+    pub package_id: String,
+}
+
 /// Which target `cargo build` compiles and with which profile.
 #[derive(Clone, Default)]
 pub struct BuildOpts {
@@ -32,7 +39,7 @@ impl BuildOpts {
     pub async fn build(
         &self,
         mut on_progress: impl FnMut(u64, u64) + Send + 'static,
-    ) -> Result<PathBuf, BuildError> {
+    ) -> Result<BuiltTarget, BuildError> {
         let bin = self.bin().await;
         let mut child = self
             .command(bin.as_deref())
@@ -85,7 +92,9 @@ impl BuildOpts {
         match artifacts.len() {
             0 => Err(BuildError::NoArtifact),
             1 => Ok(artifacts.remove(0)),
-            _ => Err(BuildError::Multiple(artifacts)),
+            _ => Err(BuildError::Multiple(
+                artifacts.into_iter().map(|a| a.path).collect(),
+            )),
         }
     }
 
@@ -93,10 +102,10 @@ impl BuildOpts {
     pub async fn build_and_read(
         &self,
         on_progress: impl FnMut(u64, u64) + Send + 'static,
-    ) -> Result<(PathBuf, Vec<u8>), BuildError> {
-        let path = self.build(on_progress).await?;
-        let bytes = std::fs::read(&path).map_err(BuildError::Read)?;
-        Ok((path, bytes))
+    ) -> Result<(BuiltTarget, Vec<u8>), BuildError> {
+        let target = self.build(on_progress).await?;
+        let bytes = std::fs::read(&target.path).map_err(BuildError::Read)?;
+        Ok((target, bytes))
     }
 
     /// The bin target to build: the one `--bin` names, or else the `[package]

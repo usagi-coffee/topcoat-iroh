@@ -5,8 +5,10 @@ use std::{fs, path::Path};
 use crate::{
     Error, Result,
     asset::{AssetBundle, AssetConfig, RouterBuilderAssetExt},
+    context::Cx,
     router::{Body, Method, PageFn, PageRenderFn, Router, request::Request, to_bytes},
     runtime::{Event, Expr, Js, RuntimeLayer, Signal},
+    view::{Attributes, Child, View, attributes, component, view},
 };
 
 /// The build-time view registered by `#[launcher]`.
@@ -77,7 +79,11 @@ async fn export(out: &Path) -> Result<()> {
             registration.name, other.name,
         )));
     }
-    let assets = AssetBundle::load_dir(out.join("__topcoat/assets"))?;
+    let asset_dir = out.join("__topcoat/assets");
+    let assets = AssetBundle::load_dir(&asset_dir)?;
+    let mut config = AssetConfig::hosted_at("/__topcoat/assets", assets);
+    let used = std::sync::Arc::default();
+    config.track_usage(std::sync::Arc::clone(&used));
     // This router exists only during export. It does not discover application routes.
     let router = Router::builder()
         .page(PageFn::new(
@@ -85,10 +91,7 @@ async fn export(out: &Path) -> Result<()> {
             "/__topcoat/launcher",
             registration.render,
         ))
-        .assets(AssetConfig::hosted_at(
-            "/__topcoat/assets",
-            assets.catalog().clone(),
-        ))
+        .assets(config)
         .layer(RuntimeLayer::new())
         .build();
     let response = router
@@ -105,33 +108,95 @@ async fn export(out: &Path) -> Result<()> {
         )));
     }
     let html = to_bytes(response.into_body(), 16 * 1024 * 1024).await?;
+    // The launcher needs only the assets its exported view resolved. The server
+    // bundle retains the full catalog for ordinary application routes.
+    let path = asset_dir.join(crate::asset::MANIFEST_NAME);
+    let mut manifest = crate::asset::Manifest::load(&path)?;
+    let used = used.lock().unwrap();
+    manifest.assets.retain(|entry| used.contains(&entry.id));
+    manifest.save(&path)?;
     for path in ["index.html", "404.html", "__topcoat/index.html"] {
         fs::write(out.join(path), &html)?;
     }
     Ok(())
 }
 
-/// Loads the browser runtime and handles reserved connection fragments.
+/// Loads the browser runtime and prepares the launcher for offline use.
 ///
 /// Include this in the head of a custom launcher. Set `auto_connect: true` for a
 /// visual welcome screen that connects without a form, using the bundled server
 /// or saved connection. It defaults to `false` for interactive launchers.
 /// Connection fragments connect automatically in either mode, with `secret`
-/// selecting the client identity. Render an element with `role="status"` to
-/// display connection errors.
-#[crate::view::component]
+/// selecting the client identity. With `require_identity: true`, the launcher
+/// waits for a client key supplied by a link, a saved connection, or a form.
+/// The server configures its own access policy with `--iroh-peer`.
+#[component]
 pub async fn script(
-    cx: &crate::context::Cx,
+    cx: &Cx,
     #[default] auto_connect: bool,
-) -> Result<impl crate::view::View> {
-    Ok(crate::view::view! {
+    #[default] require_identity: bool,
+    /// Always use the bundled endpoint or ticket, ignoring destination overrides
+    /// in links and forms. A link can still supply a client key with `#secret`.
+    #[default]
+    fixed_destination: bool,
+) -> Result<impl View> {
+    Ok(view! {
         crate::runtime::script()
         <script
             type="module"
             src="/__topcoat/bootstrap.js"
             data-topcoat-launcher=(if auto_connect { "auto" } else { "custom" })
+            data-topcoat-require-identity=(require_identity)
+            data-topcoat-fixed-destination=(fixed_destination)
         ></script>
     })
+}
+
+/// The current stage of the launcher's connection to the app.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum State {
+    /// The launcher is ready for input.
+    Ready,
+    /// The launcher is opening the app connection.
+    Connecting,
+    /// The browser reports that it is offline.
+    Offline,
+    /// The launcher could not reach the app.
+    PeerUnreachable,
+    /// The launcher requires a client identity.
+    NeedsIdentity,
+    /// Launcher setup or the supplied connection settings failed.
+    Error,
+}
+
+/// Shows an element while the launcher is in the given state.
+///
+/// Spread these attributes on the element, for example
+/// `<p (launcher::when(cx, launcher::State::Offline))>"Offline"</p>`.
+#[must_use]
+pub fn when(cx: &Cx, state: State) -> Attributes {
+    let name = match state {
+        State::Ready => "ready",
+        State::Connecting => "connecting",
+        State::Offline => "offline",
+        State::PeerUnreachable => "peer-unreachable",
+        State::NeedsIdentity => "needs-identity",
+        State::Error => "error",
+    };
+    attributes! { data-topcoat-when=(name) hidden="" }
+}
+
+/// Shows the current connection status, including errors.
+#[component]
+pub async fn status(cx: &Cx, #[default] attrs: Attributes) -> Result<impl View> {
+    Ok(view! { <p role="status" data-topcoat-status="" (attrs)></p> })
+}
+
+/// A button that retries the current connection and opens the requested page.
+#[component]
+pub async fn retry(cx: &Cx, #[default] attrs: Attributes, child: Child<'_>) -> Result<impl View> {
+    Ok(view! { <button type="button" data-topcoat-retry="" (attrs)>(child)</button> })
 }
 
 /// A form submit handler that connects to an app and navigates to it.
@@ -205,7 +270,10 @@ mod tests {
         #[launcher]
         async fn connection_screen(cx: &Cx) -> Result<impl View> {
             let label = signal(cx, || "<connect>".to_owned());
-            Ok(view! { <p>$(label.get())</p> })
+            Ok(view! {
+                crate::runtime::script()
+                <p>$(label.get())</p>
+            })
         }
     }
 
@@ -213,13 +281,27 @@ mod tests {
     async fn exports_a_topcoat_view_from_an_arbitrary_module() {
         let out = tempfile::tempdir().unwrap();
         fs::create_dir_all(out.path().join("__topcoat/assets")).unwrap();
+        let manifest_path = out.path().join("__topcoat/assets/manifest.toml");
+        let script = crate::runtime::SCRIPT.id();
+        let server_only =
+            crate::asset::AssetId::new("test", "page.js", &crate::asset::AssetOptions::NONE);
         crate::asset::Manifest {
             version: crate::asset::MANIFEST_VERSION,
-            assets: Vec::new(),
+            assets: [(script, "runtime.js"), (server_only, "page.js")]
+                .map(|(id, name)| crate::asset::ManifestEntry {
+                    id,
+                    file: name.into(),
+                    hash: String::new(),
+                    content_type: "text/javascript".into(),
+                })
+                .into(),
         }
-        .save(out.path().join("__topcoat/assets/manifest.toml"))
+        .save(&manifest_path)
         .unwrap();
         export(out.path()).await.unwrap();
+        let manifest = crate::asset::Manifest::load(&manifest_path).unwrap();
+        assert_eq!(manifest.assets.len(), 1);
+        assert_eq!(manifest.assets[0].id, script);
         let html = fs::read_to_string(out.path().join("index.html")).unwrap();
         assert!(html.contains("&lt;connect&gt;"));
         assert!(!html.contains("Application root"));

@@ -1,8 +1,6 @@
-use std::path::PathBuf;
-
 use serde::Deserialize;
 
-use super::{artifacts::Artifact, stderr::StderrTail};
+use super::{artifacts::Artifact, build::BuiltTarget, stderr::StderrTail};
 
 /// Diagnostics and artifacts read from Cargo's JSON build output.
 pub(super) struct Messages(Vec<Message>);
@@ -55,14 +53,22 @@ impl Messages {
 
     /// The final linked outputs of the build, from every artifact's
     /// [`Artifact::final_outputs`].
-    pub(super) fn artifacts(&self) -> Vec<PathBuf> {
+    pub(super) fn artifacts(&self) -> Vec<BuiltTarget> {
         self.0
             .iter()
             .filter_map(|message| match message {
                 Message::Artifact(artifact) => Some(artifact),
                 _ => None,
             })
-            .flat_map(Artifact::final_outputs)
+            .flat_map(|artifact| {
+                artifact
+                    .final_outputs()
+                    .into_iter()
+                    .map(|path| BuiltTarget {
+                        path,
+                        package_id: artifact.package_id.clone(),
+                    })
+            })
             .collect()
     }
 }
@@ -140,6 +146,7 @@ mod tests {
         let messages = messages(&[
             json!({
                 "reason": "compiler-artifact",
+                "package_id": "test",
                 "target": { "crate_types": ["bin"] },
                 "executable": null,
                 "filenames": ["/target/debug/build/app-abc/build-script-build"],
@@ -201,6 +208,7 @@ mod tests {
             json!({ "reason": "build-script-executed" }),
             json!({
                 "reason": "compiler-artifact",
+                "package_id": "test",
                 "target": { "crate_types": ["bin"] },
                 "executable": "/target/debug/app",
                 "filenames": ["/target/debug/app"],
@@ -208,7 +216,10 @@ mod tests {
         ]);
         assert_eq!(
             messages.artifacts(),
-            vec![PathBuf::from("/target/debug/app")]
+            vec![BuiltTarget {
+                path: "/target/debug/app".into(),
+                package_id: "test".into()
+            }]
         );
     }
 
@@ -220,12 +231,14 @@ mod tests {
         let messages = messages(&[
             json!({
                 "reason": "compiler-artifact",
+                "package_id": "test",
                 "target": { "crate_types": ["cdylib"] },
                 "executable": null,
                 "filenames": ["/target/liba.dylib"],
             }),
             json!({
                 "reason": "compiler-artifact",
+                "package_id": "test",
                 "target": { "crate_types": ["cdylib"] },
                 "executable": null,
                 "filenames": ["/target/libb.dylib"],

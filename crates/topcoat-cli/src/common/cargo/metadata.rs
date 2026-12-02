@@ -1,4 +1,6 @@
 use std::{
+    collections::BTreeMap,
+    io,
     path::{Path, PathBuf},
     process::Stdio,
 };
@@ -128,6 +130,45 @@ impl Metadata {
         Some(name.to_owned())
     }
 
+    /// The fixed public URL paths declared by the linked artifact's Cargo package.
+    pub fn public_files(&self, package_id: &str) -> io::Result<BTreeMap<String, PathBuf>> {
+        let package = self.0["packages"]
+            .as_array()
+            .and_then(|pkgs| pkgs.iter().find(|p| p["id"].as_str() == Some(package_id)))
+            .ok_or_else(|| io::Error::other(format!("missing Cargo metadata for {package_id}")))?;
+        let Some(files) = package["metadata"]["topcoat"].get("public") else {
+            return Ok(BTreeMap::new());
+        };
+        let files = files.as_object().ok_or_else(|| {
+            io::Error::other(
+                "package.metadata.topcoat.public must map URL paths to local filenames",
+            )
+        })?;
+        let root = Path::new(
+            package["manifest_path"]
+                .as_str()
+                .ok_or_else(|| io::Error::other("missing package manifest path"))?,
+        )
+        .parent()
+        .ok_or_else(|| io::Error::other("package manifest has no parent"))?;
+        files
+            .iter()
+            .map(|(url, source)| {
+                let path = Path::new(source.as_str().ok_or_else(|| {
+                    io::Error::other(format!(
+                        "expected a local source path for public file {url}"
+                    ))
+                })?);
+                if path.is_absolute() || path.as_os_str().is_empty() {
+                    return Err(io::Error::other(format!(
+                        "expected a package-relative source path for {url}"
+                    )));
+                }
+                Ok((url.clone(), root.join(path)))
+            })
+            .collect()
+    }
+
     fn package(&self, name: &str) -> Option<&serde_json::Value> {
         self.0["packages"]
             .as_array()?
@@ -220,6 +261,30 @@ mod tests {
                 bin("cli", "/w/app/src/bin/cli.rs"),
             ]),
         )]))
+    }
+
+    #[test]
+    fn public_sources_come_from_the_package_that_produced_the_artifact() {
+        let metadata = metadata(&json!([
+            {
+                "id": "p1", "manifest_path": "/ws/cli/Cargo.toml",
+                "targets": [bin("dashboard", "/ws/cli/src/main.rs")],
+                "metadata": {"topcoat": {"public": {"/cli.txt": "cli.txt"}}}
+            },
+            {
+                "id": "p2", "manifest_path": "/ws/server/Cargo.toml",
+                "targets": [bin("dashboard", "/ws/server/src/main.rs")],
+                "metadata": {"topcoat": {"public": {"/manifest.webmanifest": "pwa/manifest"}}}
+            }
+        ]));
+        let files = metadata.public_files("p2").unwrap();
+        assert_eq!(
+            files,
+            BTreeMap::from([(
+                "/manifest.webmanifest".into(),
+                PathBuf::from("/ws/server/pwa/manifest")
+            )])
+        );
     }
 
     #[test]

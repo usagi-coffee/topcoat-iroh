@@ -3,10 +3,12 @@ import assert from "node:assert/strict";
 // Run against the iroh-app example and a fresh Chromium profile with remote debugging.
 const debuggerUrl = process.env.IROH_TEST_DEBUGGER || "http://127.0.0.1:9398";
 const appUrl = process.env.IROH_TEST_URL || "http://127.0.0.1:3198";
-assert.ok(
-	process.env.IROH_TEST_PEER,
-	"Set IROH_TEST_PEER to the example endpoint ID",
-);
+const mode = process.env.IROH_TEST_MODE || "legacy";
+if (mode !== "offline")
+	assert.ok(
+		process.env.IROH_TEST_PEER,
+		"Set IROH_TEST_PEER to the example endpoint ID",
+	);
 const targets = await (await fetch(`${debuggerUrl}/json/list`)).json();
 const page = targets.find((t) => t.type === "page");
 const ws = new WebSocket(page.webSocketDebuggerUrl);
@@ -79,8 +81,60 @@ const reload = async () => {
 	}
 	throw new Error("Reload did not complete");
 };
-try {
-	const mode = process.env.IROH_TEST_MODE || "legacy";
+async function openOfflineLauncher() {
+	// The static site is up for installation. No iroh peer or pairing is needed.
+	await send("Page.navigate", { url: appUrl });
+	await waitFor(
+		"navigator.serviceWorker?.controller && document.documentElement.dataset.topcoatState === 'ready'",
+	);
+	await send("ServiceWorker.stopAllWorkers");
+	await send("Network.emulateNetworkConditions", {
+		offline: true,
+		latency: 0,
+		downloadThroughput: 0,
+		uploadThroughput: 0,
+	});
+	const deepLink = new URL("/next?view=full#details", appUrl).href;
+	await send("Page.navigate", { url: deepLink });
+	await waitFor(
+		`location.href === ${JSON.stringify(deepLink)} && document.documentElement.dataset.topcoatState === 'offline'`,
+	);
+	assert.equal(
+		await evaluate(
+			"document.querySelector('link[rel=manifest]').getAttribute('href')",
+		),
+		"/manifest.webmanifest",
+	);
+	assert.equal(
+		await evaluate(
+			'fetch("/manifest.webmanifest").then(r => r.json()).then(m => m.start_url)',
+		),
+		"/",
+	);
+	assert.notEqual(
+		await evaluate("getComputedStyle(document.body).maxWidth"),
+		"none",
+	);
+	assert.ok(
+		responses.some(
+			({ url, worker }) => worker && url.includes("/next?view=full"),
+		),
+	);
+	await send("Network.emulateNetworkConditions", {
+		offline: false,
+		latency: 0,
+		downloadThroughput: -1,
+		uploadThroughput: -1,
+	});
+	await waitFor("document.documentElement.dataset.topcoatState === 'ready'");
+	assert.equal(await evaluate("location.href"), deepLink);
+	assert.equal(errors.length, 0, JSON.stringify(errors));
+	console.log(
+		"The unpaired launcher and manifest opened offline at the original deep link.",
+	);
+}
+
+async function openConnectedApp() {
 	const ticket = process.env.IROH_TEST_TICKET;
 	if (mode === "custom" || mode === "identity")
 		assert.ok(ticket, "Set IROH_TEST_TICKET to the example endpoint ticket");
@@ -97,7 +151,7 @@ try {
 	await send("Page.navigate", { url: `${appUrl}/${fragment}` });
 	if (mode === "denied") {
 		await waitFor(
-			'document.body?.textContent.includes("App connection failed") || (document.querySelector("[role=status]")?.textContent.includes("Error"))',
+			'document.documentElement.dataset.topcoatState === "peer-unreachable" || document.body?.textContent.includes("App connection failed") || document.querySelector("[role=status]")?.textContent.includes("Error")',
 		);
 		assert.equal(await evaluate('!!document.querySelector("#tick")'), false);
 		console.log("Unlisted client was denied before the app loaded");
@@ -210,6 +264,11 @@ try {
 			"App routes and assets were served by the worker; no browser exceptions.",
 		);
 	}
+}
+
+try {
+	if (mode === "offline") await openOfflineLauncher();
+	else await openConnectedApp();
 } finally {
 	ws.close();
 }

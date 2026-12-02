@@ -17,7 +17,7 @@ use topcoat::{
         response::{IntoResponse, Response},
         route,
     },
-    runtime::{Event, RuntimeLayer, connected, expr, procedure, shard, signal},
+    runtime::{Event, RuntimeLayer, connected, procedure, shard, signal},
     session::{self, HeaderTokenStore, SessionTokenStore, TokenHash},
     view::{View, emit, live, view},
 };
@@ -61,6 +61,7 @@ async fn home(cx: &Cx) -> Result<impl View> {
         <html>
             <head>
                 <title>"App over iroh"</title>
+                <link rel="manifest" href="/manifest.webmanifest">
                 <link rel="stylesheet" href=(asset!("./style.css"))>
                 topcoat::runtime::script()
             </head>
@@ -170,59 +171,53 @@ async fn echo(cx: &Cx, bytes: Bytes) -> Result<Body> {
 
 #[launcher]
 async fn connection_screen(cx: &Cx) -> Result<impl View> {
-    let endpoint = signal(cx, launcher::endpoint);
-    let ticket = signal(cx, launcher::ticket);
-    let secret = signal(cx, String::new);
-    let status = signal(cx, String::new);
-    let connect = launcher::connect(
-        &expr!(endpoint.get()),
-        &expr!(ticket.get()),
-        &expr!(secret.get()),
-        &status,
-    );
     Ok(view! {
         <!DOCTYPE html>
         <html>
             <head>
                 <meta name="viewport" content="width=device-width, initial-scale=1">
                 <title>"Connect to app"</title>
+                <link rel="manifest" href="/manifest.webmanifest">
                 <link rel="stylesheet" href=(asset!("./style.css"))>
                 launcher::script()
             </head>
             <body>
                 <h1>"Connect to app"</h1>
-                <form @submit=(connect)>
+                <form method="dialog" data-topcoat-connect="">
                     <label>
                         "Server endpoint"
                         <input
                             id="endpoint"
+                            name="endpoint"
                             autocomplete="off"
-                            :value=$(endpoint.get())
-                            @input=$(|e: Event| endpoint.set(e.target.value))
+                            value=(launcher::endpoint())
                         >
                     </label>
                     <label>
                         "Server ticket (instead of endpoint)"
                         <input
                             id="ticket"
+                            name="ticket"
                             autocomplete="off"
-                            :value=$(ticket.get())
-                            @input=$(|e: Event| ticket.set(e.target.value))
+                            value=(launcher::ticket())
                         >
                     </label>
                     <label>
                         "Client secret (optional)"
                         <input
                             id="secret"
+                            name="secret"
                             type="password"
                             autocomplete="off"
-                            :value=$(secret.get())
-                            @input=$(|e: Event| secret.set(e.target.value))
                         >
                     </label>
                     <button type="submit">"Connect"</button>
-                    <p role="status">$(status.get())</p>
                 </form>
+                launcher::status()
+                launcher::retry(
+                    attrs: launcher::when(cx, launcher::State::PeerUnreachable),
+                    "Try again"
+                )
             </body>
         </html>
     })

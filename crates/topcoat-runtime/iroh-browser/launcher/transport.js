@@ -1,3 +1,6 @@
+// The peer replied, but the reply could not be delivered to the browser.
+export class AppResponseError extends Error {}
+
 /** Adapt one Wasm request stream to the browser's streaming Response API. */
 export async function forward(request, connection, sessions) {
 	const headers = new Headers(request.headers);
@@ -68,9 +71,12 @@ export async function forward(request, connection, sessions) {
 	// A handler can return early without reading the whole upload. Its response
 	// is still valid when the peer stops accepting the request body.
 	void writing.catch(() => {});
+	let receivedHeaders = false;
 	try {
 		reading = stream.head();
-		const head = JSON.parse(await reading);
+		const bytes = await reading;
+		receivedHeaders = true;
+		const head = JSON.parse(bytes);
 		const responseHeaders = new Headers(head.headers);
 		if (responseHeaders.has("set-cookie")) {
 			throw new Error(
@@ -98,6 +104,7 @@ export async function forward(request, connection, sessions) {
 						},
 			);
 		}
+		request.signal.throwIfAborted();
 		responseHeaders.delete("x-topcoat-session");
 		// These describe HTTP framing, which the iroh protocol does not use.
 		responseHeaders.delete("transfer-encoding");
@@ -141,6 +148,11 @@ export async function forward(request, connection, sessions) {
 		};
 	} catch (error) {
 		dispose();
+		if (receivedHeaders && !request.signal.aborted) {
+			throw new AppResponseError(error.message ?? String(error), {
+				cause: error,
+			});
+		}
 		throw error;
 	}
 }

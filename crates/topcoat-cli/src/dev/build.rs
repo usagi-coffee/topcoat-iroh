@@ -108,7 +108,7 @@ async fn build(kind: BuildKind, opts: BuildOpts) -> Option<BuildOutput> {
         .await;
     drop(spinner);
 
-    let (exe, bytes) = match result {
+    let (target, bytes) = match result {
         Ok(built) => built,
         Err(error) => {
             report_build_error(&error);
@@ -116,8 +116,9 @@ async fn build(kind: BuildKind, opts: BuildOpts) -> Option<BuildOutput> {
         }
     };
 
+    let exe = target.path;
     let spinner = Spinner::new("bundling assets");
-    let bundled = crate::asset::run_bundle(&exe, &bytes, None).await;
+    let bundled = crate::asset::run_bundle(&exe, &bytes, None, Some(&target.package_id)).await;
     drop(spinner);
 
     let assets = match bundled {

@@ -12,7 +12,7 @@ Built for personal tools, home servers, live dashboards, and shared apps where t
 
 You deploy a **static launcher** alongside your Rust server. It loads the browser's JavaScript/Wasm transport and connects to the app over iroh. Optionally use `#[launcher]` to design a visual welcome screen or an interactive connection form, in the same Cargo package.
 
-The launcher automatically installs this fork's **service worker**, which forwards normal browser requests through iroh's Wasm client. Pages, assets, forms, and procedures keep their usual URLs while the worker handles the transport.
+The launcher automatically installs this fork's **service worker**, which forwards normal browser requests through iroh's Wasm client. After one online visit, the launcher can open offline, including at a bookmarked app URL. Connecting again opens the requested page. App data and mutations still require the Rust server.
 
 The application developer experience stays vanilla Topcoat: `view!`, pages, components, procedures, shards, `live!`, and `emit!`.
 
@@ -103,53 +103,9 @@ async fn welcome() -> Result<impl View> {
 
 Style it with your usual components and assets. Connection errors appear in `role="status"`. Links can still supply `#endpoint`, `#ticket`, or a client identity with `#secret`. Without `#[launcher]`, neither the feature nor the export hook is needed.
 
-### Custom auth screen
+### Custom connection screen
 
-To let users choose a server and client identity, replace `welcome` with a form. `launcher::script()` waits for submission unless the link supplies connection fields. Pair this with `--iroh-peer` to restrict access to allowed identities.
-
-```rust
-use topcoat::{
-    Result, context::Cx, launcher,
-    runtime::{Event, expr, signal},
-    view::{View, view},
-};
-
-#[launcher]
-async fn welcome(cx: &Cx) -> Result<impl View> {
-    let endpoint = signal(cx, launcher::endpoint);
-    let ticket = signal(cx, launcher::ticket);
-    let secret = signal(cx, String::new);
-    let status = signal(cx, String::new);
-    let connect = launcher::connect(&expr!(endpoint.get()), &expr!(ticket.get()), &expr!(secret.get()), &status);
-
-    Ok(view! {
-        <!DOCTYPE html>
-        <html>
-            <head>launcher::script()</head>
-            <body>
-                <form @submit=(connect)>
-                    <label>
-                        "Server endpoint (optional override)"
-                        <input :value=$(endpoint.get()) @input=$(|e: Event| endpoint.set(e.target.value))>
-                    </label>
-                    <label>
-                        "Server ticket (instead of endpoint)"
-                        <input :value=$(ticket.get()) @input=$(|e: Event| ticket.set(e.target.value))>
-                    </label>
-                    <label>
-                        "Client secret (optional)"
-                        <input type="password" :value=$(secret.get()) @input=$(|e: Event| secret.set(e.target.value))>
-                    </label>
-                    <button type="submit">"Open my app"</button>
-                    <p role="status">$(status.get())</p>
-                </form>
-            </body>
-        </html>
-    })
-}
-```
-
-The submit button runs `launcher::connect` in the browser. `launcher::endpoint()` and `launcher::ticket()` prefill the public destination; empty destination inputs use the bundled server. Add `readonly=(!launcher::endpoint().is_empty())` to lock a prefilled endpoint field. Once connected, the browser opens your normal app.
+For a paired device, use `launcher::script(auto_connect: true, require_identity: true, fixed_destination: true)` together with a `<form method="dialog" data-topcoat-connect="">` containing a password input named `secret`. `launcher::status()` shows progress and `launcher::retry("Try again")` reconnects at the current URL. A custom view can use `launcher::when` to show different controls when a key is needed or the peer is unreachable. The [connection screen example](docs/launcher.md#custom-connection-screen) includes a complete view.
 
 [Launcher guide](docs/launcher.md) covers deployment and connection links. [Transport guide](docs/router/iroh.md) covers custom server setups. [REBASE.md](REBASE.md) records the integration and upstream rebase workflow.
 

@@ -97,59 +97,51 @@ async fn welcome() -> Result<impl View> {
 
 Connection errors replace the text in the first element with `role="status"`, or appear in an appended paragraph if none exists. Once connected, the browser opens the normal app.
 
-## Custom Auth Screen
+## Custom Connection Screen
 
-To collect a destination or client identity, use a form instead. `launcher::script()` defaults to `auto_connect: false`, waiting for submission unless the URL contains connection fields. Use `--iroh-peer` when the server should accept only specific client identities.
+Add `data-topcoat-connect` to a form so the launcher handles submission. Set `method="dialog"` to keep the browser from sending the client key to the static host before the launcher script loads. This example connects automatically with a saved client identity and asks for a key on the first visit.
 
 ```rust
-use topcoat::{
-    Result, context::Cx, launcher,
-    runtime::{Event, expr, signal},
-    view::{View, view},
-};
+use topcoat::{Result, context::Cx, launcher, view::{View, view}};
 
 #[launcher]
-async fn connection_screen(cx: &Cx) -> Result<impl View> {
-    let endpoint = signal(cx, launcher::endpoint);
-    let ticket = signal(cx, launcher::ticket);
-    let secret = signal(cx, String::new);
-    let status = signal(cx, String::new);
-    let connect = launcher::connect(&expr!(endpoint.get()), &expr!(ticket.get()), &expr!(secret.get()), &status);
+async fn welcome(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         <!DOCTYPE html>
         <html>
-            <head>
-                <title>"Connect"</title>
-                launcher::script()
-            </head>
+            <head>launcher::script(auto_connect: true, require_identity: true, fixed_destination: true)</head>
             <body>
-                <form @submit=(connect)>
-                    <label>
-                        "Server endpoint (optional override)"
-                        <input :value=$(endpoint.get()) @input=$(|e: Event| endpoint.set(e.target.value))>
-                    </label>
-                    <label>
-                        "Server ticket (instead of endpoint)"
-                        <input :value=$(ticket.get()) @input=$(|e: Event| ticket.set(e.target.value))>
-                    </label>
-                    <label>
-                        "Client secret (optional)"
-                        <input type="password" :value=$(secret.get()) @input=$(|e: Event| secret.set(e.target.value))>
-                    </label>
+                <h1>"Home assistant"</h1>
+                launcher::status()
+                <form method="dialog" data-topcoat-connect="">
+                    <label>"Client key" <input type="password" name="secret" autocomplete="off"></label>
                     <button type="submit">"Connect"</button>
-                    <p role="status">$(status.get())</p>
                 </form>
+                launcher::retry(
+                    attrs: launcher::when(cx, launcher::State::PeerUnreachable),
+                    "Try again"
+                )
             </body>
         </html>
     })
 }
 ```
 
-The macro uses ordinary Topcoat components and `view!`. Use signals, runtime expressions, shared components, and `asset!` as usual. `launcher::script()` loads the browser runtime and handles connection links. `launcher::connect` supplies the form's connection behavior. `launcher::endpoint()` and `launcher::ticket()` return the public defaults during export, so the example displays the configured destination immediately. To lock a supplied endpoint in your UI, add `readonly=(!launcher::endpoint().is_empty())` to its input. A read-only input is a UI choice, not access control. You own the markup and styling. App pages still use `topcoat::runtime::script()`.
+Here `fixed_destination: true` selects the bundled endpoint or ticket and ignores destination overrides from forms and links. A `#secret` link still supplies a client key. To let users choose a server, omit `fixed_destination` and add inputs named `endpoint` and `ticket`. Supply one destination or leave the destination to the launcher. Use `launcher::endpoint()` and `launcher::ticket()` to render the public build defaults. Use `--iroh-peer` to enforce the server's access policy. Applications that already bind Topcoat signals to their own form can keep using `launcher::connect`.
+
+`launcher::status()` displays connection progress and errors. Spread `(launcher::when(cx, state))` on an element to show it during `Ready`, `Connecting`, `Offline`, `PeerUnreachable`, `NeedsIdentity`, or `Error`. `launcher::retry` attempts the connection again at the current URL. The launcher handles worker registration, stored settings and connection fragments for all of these views.
 
 The launcher registers no application route. During export, the CLI invokes the executable with `--topcoat-export-launcher OUTPUT`; the hook renders only the registered view with its own runtime and asset configuration. App routing and server startup do not run during export. The static host serves the resulting document on first visits. After connection, `/` and other app paths are served by the Rust router through the service worker. `/__topcoat/` and `/topcoat-sw.js` remain reserved for client files.
 
 The initial Rust render runs at build time. Input bindings and event handlers run in the browser. Server procedures, shards that fetch new content, and indefinite live streams need the connected app. Values rendered or captured into launcher HTML are public. Collect client secrets from browser inputs or connection fragments instead of build-time environment variables.
+
+# Offline Visits
+
+The first online visit installs the worker and caches the launcher, browser transport and launcher assets, even while a custom form is waiting for input. When migrating an existing PWA, remove its root worker registration from pages served through iroh. Topcoat registers the worker for that scope and builds its cache from the exported view and declared public files. Publish those files together and preserve their contents. An update activates after the browser caches the files matching its integrity hashes.
+
+On a later visit to an app URL, an offline browser or an unreachable peer can open the cached launcher at the original path, query and fragment. Recovery applies to GET document navigations. Page data, forms and device commands still require the app. A failed submission returns an error and requires another user action.
+
+For an installable app, link to the same web manifest URL from your custom launcher and app layout. The generated default launcher automatically links a declared `/manifest.webmanifest`. Declare the manifest, its icons and any files that an external verifier must fetch on the static host in the app package's `Cargo.toml`. See [fixed public URLs](asset.md#fixed-public-urls).
 
 # Connection Links And Identity
 
