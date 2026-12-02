@@ -54,7 +54,7 @@ use topcoat::{
     Result, launcher,
     asset::{AssetBundle, RouterBuilderAssetExt},
     router::{RouterBuilderDiscoverExt, module_router},
-    runtime::RouterBuilderRuntimeExt,
+    runtime::RuntimeLayer,
 };
 
 #[tokio::main]
@@ -66,7 +66,7 @@ async fn main() -> Result<()> {
     let router = module_router!()
         .discover()
         .assets(AssetBundle::load()?)
-        .runtime()
+        .layer(RuntimeLayer::new())
         .build();
     topcoat::start(router).await?;
     Ok(())

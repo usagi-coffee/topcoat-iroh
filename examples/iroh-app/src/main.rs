@@ -7,7 +7,7 @@ use std::{
 use topcoat::{
     Result,
     asset::{AssetBundle, RouterBuilderAssetExt, asset},
-    context::{Cx, app_context, try_request_context},
+    context::{Cx, context, try_context},
     launcher,
     router::{
         Body, IrohPeer, Router, RouterBuilderDiscoverExt,
@@ -17,8 +17,8 @@ use topcoat::{
         response::{IntoResponse, Response},
         route,
     },
-    runtime::{Event, RouterBuilderRuntimeExt, connected, expr, procedure, shard, signal},
-    session::{self, HeaderTokenStore, RouterBuilderSessionExt, SessionConfig, TokenHash},
+    runtime::{Event, RuntimeLayer, connected, expr, procedure, shard, signal},
+    session::{self, HeaderTokenStore, SessionTokenStore, TokenHash},
     view::{View, emit, live, view},
 };
 
@@ -30,13 +30,9 @@ async fn main() -> Result<()> {
     let router = Router::builder()
         .discover()
         .assets(AssetBundle::load()?)
-        .sessions(
-            SessionConfig::builder()
-                .token_store(HeaderTokenStore)
-                .build(),
-        )
-        .app_context(Sessions::default())
-        .runtime()
+        .with(SessionTokenStore::new(HeaderTokenStore))
+        .with(Sessions::default())
+        .layer(RuntimeLayer::new())
         .build();
     topcoat::start(router).await?;
     Ok(())
@@ -47,11 +43,11 @@ struct Sessions(Mutex<HashMap<TokenHash, SystemTime>>);
 
 #[page("/")]
 async fn home(cx: &Cx) -> Result<impl View> {
-    let peer = try_request_context::<IrohPeer>(cx).map(|peer| peer.0.to_string());
+    let peer = try_context::<IrohPeer>(cx).map(|peer| peer.0.to_string());
     let count = signal(cx, || 2usize);
     let name = signal(cx, || "world".to_owned());
     let active = if let Some(hash) = session::token_hash(cx).await? {
-        app_context::<Sessions>(cx)
+        context::<Sessions>(cx)
             .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -122,7 +118,7 @@ async fn home(cx: &Cx) -> Result<impl View> {
 }
 
 #[page("/next")]
-async fn next() -> Result<impl View> {
+async fn next(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         <h1>"Another page over iroh"</h1>
         <a href=(href!(home))>"Back"</a>
@@ -130,12 +126,12 @@ async fn next() -> Result<impl View> {
 }
 
 #[procedure]
-async fn double(value: usize) -> Result<usize> {
+async fn double(cx: &Cx, value: usize) -> Result<usize> {
     Ok(value.saturating_mul(2))
 }
 
 #[shard]
-async fn greeting(name: String) -> Result<impl View> {
+async fn greeting(cx: &Cx, name: String) -> Result<impl View> {
     Ok(view! {
         <p id="greeting">
             "Hello, "
@@ -147,7 +143,7 @@ async fn greeting(name: String) -> Result<impl View> {
 #[route(POST "/login")]
 async fn login(cx: &Cx) -> Result<Response> {
     let session = session::start(cx).await?;
-    app_context::<Sessions>(cx)
+    context::<Sessions>(cx)
         .0
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -158,7 +154,7 @@ async fn login(cx: &Cx) -> Result<Response> {
 #[route(POST "/logout")]
 async fn logout(cx: &Cx) -> Result<Response> {
     if let Some(hash) = session::stop(cx).await? {
-        app_context::<Sessions>(cx)
+        context::<Sessions>(cx)
             .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -168,7 +164,7 @@ async fn logout(cx: &Cx) -> Result<Response> {
 }
 
 #[route(POST "/echo")]
-async fn echo(bytes: Bytes) -> Result<Body> {
+async fn echo(cx: &Cx, bytes: Bytes) -> Result<Body> {
     Ok(Body::from(bytes))
 }
 

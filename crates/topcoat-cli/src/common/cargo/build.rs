@@ -103,7 +103,7 @@ impl BuildOpts {
     /// default-run` of the package being built, the same one a bare `cargo run` picks.
     /// Without either, `cargo build` links every bin target of the package.
     async fn bin(&self) -> Option<String> {
-        if let Some(bin) = bin {
+        if let Some(bin) = &self.bin {
             return Some(bin.clone());
         }
         Metadata::workspace()

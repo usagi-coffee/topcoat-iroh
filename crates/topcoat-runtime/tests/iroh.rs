@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 use topcoat::{
     Result,
-    context::{Cx, app_context, request_context},
+    context::{Cx, context},
     router::{
         Body, IrohPeer, Router,
         error::forbidden,
@@ -29,7 +29,7 @@ use topcoat::{
     runtime::{connected, shard},
     view::{View, emit, live, view},
 };
-use topcoat_runtime::{IROH_RUNTIME_ALPN, IrohTransport, RouterBuilderRuntimeExt};
+use topcoat_runtime::{IROH_RUNTIME_ALPN, IrohTransport, RuntimeLayer};
 
 struct Active(Arc<AtomicUsize>);
 
@@ -41,7 +41,7 @@ impl Drop for Active {
 
 #[page("/identity")]
 async fn identity(cx: &Cx) -> Result<impl View> {
-    let peer = request_context::<IrohPeer>(cx).0;
+    let peer = context::<IrohPeer>(cx).0;
     assert!(IrohTransport::from_context(cx).is_some());
     Ok(view! { <p>(peer.to_string())</p> })
 }
@@ -54,7 +54,7 @@ async fn room(cx: &Cx) -> Result<impl View> {
     {
         return Err(forbidden().into());
     }
-    let active = app_context::<Arc<AtomicUsize>>(cx).clone();
+    let active = context::<Arc<AtomicUsize>>(cx).clone();
     Ok(live! {
         active.fetch_add(1, Ordering::SeqCst);
         let _guard = Active(active);
@@ -74,7 +74,7 @@ async fn room(cx: &Cx) -> Result<impl View> {
 }
 
 #[shard("/feed")]
-async fn feed(value: String) -> Result<impl View> {
+async fn feed(cx: &Cx, value: String) -> Result<impl View> {
     Ok(live! {
         let token = emit! { <p>(value)</p> }?;
         std::future::pending::<()>().await;
@@ -192,10 +192,9 @@ async fn iroh_renders_pages_and_shards_and_cancels_runs() {
     let router = Router::builder()
         .page(room)
         .route(feed)
-        .runtime()
-        .max_runs_per_connection(2)
-        .app_context(transport)
-        .app_context(active.clone())
+        .layer(RuntimeLayer::new().max_runs_per_connection(2))
+        .with(transport)
+        .with(active.clone())
         .build();
     let peer = Endpoint::bind(presets::Minimal).await.unwrap();
     let bootstrap = ticket(&router, &peer).await;
@@ -245,7 +244,10 @@ async fn tickets_require_the_http_origin_and_bound_peer_and_cannot_be_replayed()
     let listener = iroh::protocol::Router::builder(server.clone())
         .accept(IROH_RUNTIME_ALPN, transport.clone())
         .spawn();
-    let router = Router::builder().runtime().app_context(transport).build();
+    let router = Router::builder()
+        .layer(RuntimeLayer::new())
+        .with(transport)
+        .build();
     let peer = Endpoint::bind(presets::Minimal).await.unwrap();
     let stranger = Endpoint::bind(presets::Minimal).await.unwrap();
     assert_eq!(
@@ -281,16 +283,16 @@ async fn connected_renders_preserve_the_authenticated_launcher_peer() {
         let listener = iroh::protocol::Router::builder(server.clone())
             .accept(IROH_RUNTIME_ALPN, transport.clone())
             .spawn();
-        let builder = Router::builder().page(identity).runtime();
+        let builder = Router::builder().page(identity).layer(RuntimeLayer::new());
         let router = if request_transport {
             builder
         } else {
-            builder.app_context(transport.clone())
+            builder.with(transport.clone())
         }
         .build();
         let runtime_peer = Endpoint::bind(presets::Minimal).await.unwrap();
         assert_ne!(launcher_peer, runtime_peer.id());
-        let mut context = topcoat::context::RequestContext::new();
+        let mut context = topcoat::context::ContextMap::new();
         context.insert(IrohPeer(launcher_peer));
         if request_transport {
             context.insert(transport);

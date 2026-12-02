@@ -6,7 +6,7 @@ use crate::{
     Error, Result,
     asset::{AssetBundle, AssetConfig, RouterBuilderAssetExt},
     router::{Body, Method, PageFn, PageRenderFn, Router, request::Request, to_bytes},
-    runtime::{Event, Expr, Js, RouterBuilderRuntimeExt, Signal},
+    runtime::{Event, Expr, Js, RuntimeLayer, Signal},
 };
 
 /// The build-time view registered by `#[launcher]`.
@@ -89,7 +89,7 @@ async fn export(out: &Path) -> Result<()> {
             "/__topcoat/assets",
             assets.catalog().clone(),
         ))
-        .runtime()
+        .layer(RuntimeLayer::new())
         .build();
     let response = router
         .handle(
@@ -120,7 +120,10 @@ async fn export(out: &Path) -> Result<()> {
 /// selecting the client identity. Render an element with `role="status"` to
 /// display connection errors.
 #[crate::view::component]
-pub async fn script(#[default] auto_connect: bool) -> Result<impl crate::view::View> {
+pub async fn script(
+    cx: &crate::context::Cx,
+    #[default] auto_connect: bool,
+) -> Result<impl crate::view::View> {
     Ok(crate::view::view! {
         crate::runtime::script()
         <script

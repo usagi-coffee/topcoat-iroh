@@ -27,7 +27,7 @@ use iroh::{Endpoint, endpoint::presets};
 use topcoat::{
     asset::{AssetBundle, RouterBuilderAssetExt},
     router::{Router, RouterBuilderDirectoryExt},
-    runtime::{IROH_RUNTIME_ALPN, IrohTransport, RouterBuilderRuntimeExt},
+    runtime::{IROH_RUNTIME_ALPN, IrohTransport, RuntimeLayer},
 };
 
 let endpoint = Endpoint::bind(presets::N0).await?;
@@ -43,8 +43,8 @@ let router = Router::builder()
     // Register your pages and shards here.
     .assets(AssetBundle::load()?)
     .serve_dir("/iroh/{*rest}", "public/iroh")
-    .app_context(transport)
-    .runtime()
+    .with(transport)
+    .layer(RuntimeLayer::new())
     .build();
 
 let result = topcoat::start(router).await;

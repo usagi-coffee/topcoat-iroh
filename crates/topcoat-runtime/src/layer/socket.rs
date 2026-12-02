@@ -3,10 +3,7 @@
 use std::sync::Arc;
 
 use futures_util::{SinkExt, StreamExt};
-use topcoat_core::{
-    context::Cx,
-    error::Result,
-};
+use topcoat_core::{context::Cx, error::Result};
 use topcoat_router::{
     Body, HeaderMap, Method,
     content::websocket::{Message, WebSocketUpgrade},

@@ -15,7 +15,7 @@ use iroh::{
 use serde_json::{Value, json};
 use topcoat::{
     Result,
-    context::{Cx, app_context, request_context},
+    context::{Cx, context},
     router::{request::headers, response::Response, route},
 };
 use topcoat_router::{Body, IROH_HTTP_ALPN, IrohPeer, IrohService, Router};
@@ -24,7 +24,7 @@ use topcoat_router::{Body, IROH_HTTP_ALPN, IrohPeer, IrohService, Router};
 async fn echo(cx: &Cx, body: Body) -> Result<Response> {
     Ok(Response::builder()
         .status(201)
-        .header("x-peer", request_context::<IrohPeer>(cx).0.to_string())
+        .header("x-peer", context::<IrohPeer>(cx).0.to_string())
         .header("x-authorization", headers(cx).get("authorization").unwrap())
         .header("x-repeat", "one")
         .header("x-repeat", "two")
@@ -41,7 +41,7 @@ impl Drop for Active {
 
 #[route(GET "/wait")]
 async fn wait(cx: &Cx) -> Result<&'static str> {
-    let count = app_context::<Arc<AtomicUsize>>(cx).clone();
+    let count = context::<Arc<AtomicUsize>>(cx).clone();
     count.fetch_add(1, Ordering::SeqCst);
     let _active = Active(count);
     std::future::pending().await
@@ -84,7 +84,7 @@ async fn streams_binary_requests_and_cancels_independent_renders_without_http() 
     let router = Router::builder()
         .route(echo)
         .route(wait)
-        .app_context(count.clone())
+        .with(count.clone())
         .build();
     let listener = iroh::protocol::Router::builder(server.clone())
         .accept(IROH_HTTP_ALPN, IrohService::new(router))

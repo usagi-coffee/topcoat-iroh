@@ -7042,6 +7042,7 @@ dependencies = [
  "topcoat",
  "topcoat-cookie",
  "topcoat-core",
+ "topcoat-router",
  "web-time",
 ]
 

@@ -6,7 +6,7 @@ use topcoat::{
     asset::{AssetBundle, RouterBuilderAssetExt},
     context::Cx,
     router::{RouterBuilderDirectoryExt, module_router, page},
-    runtime::{IROH_RUNTIME_ALPN, IrohTransport, RouterBuilderRuntimeExt, connected},
+    runtime::{IROH_RUNTIME_ALPN, IrohTransport, RuntimeLayer, connected},
     view::{View, emit, live, view},
 };
 
@@ -23,8 +23,8 @@ async fn main() -> Result<()> {
             "/iroh/{*rest}",
             concat!(env!("CARGO_MANIFEST_DIR"), "/public/iroh"),
         )
-        .app_context(transport)
-        .runtime()
+        .with(transport)
+        .layer(RuntimeLayer::new())
         .build();
     let result = topcoat::start(router).await;
     listener.shutdown().await?;

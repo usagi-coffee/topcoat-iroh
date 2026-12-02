@@ -16,7 +16,7 @@ mod arbitrary_module {
 }
 
 #[page("/")]
-async fn home() -> Result<impl View> {
+async fn home(cx: &topcoat::context::Cx) -> Result<impl View> {
     Ok(view! { <h1>"Application root"</h1> })
 }
 

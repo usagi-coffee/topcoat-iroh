@@ -13,7 +13,7 @@ use crate::{Token, TokenStore, TokenStoreFuture};
 /// Unlike an HTTP-only cookie, this storage is accessible to scripts on
 /// the launcher's origin. Host each app on its own trusted origin.
 ///
-/// Configure with `SessionConfig::builder().token_store(HeaderTokenStore).build()`.
+/// Configure with `SessionTokenStore::new(HeaderTokenStore)`.
 /// Session records and their expiration still belong in application storage.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HeaderTokenStore;

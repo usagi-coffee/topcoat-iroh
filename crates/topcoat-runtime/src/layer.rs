@@ -106,7 +106,11 @@ impl Layer for RuntimeLayer {
     fn handle<'a>(&'a self, cx: &'a Cx, body: Body, next: Next<'a>) -> LayerFuture<'a> {
         #[cfg(all(feature = "iroh", not(target_family = "wasm")))]
         if crate::IrohTransport::requested(cx) {
-            return Box::pin(crate::IrohTransport::bootstrap(cx, body, self.max_runs_per_connection));
+            return Box::pin(crate::IrohTransport::bootstrap(
+                cx,
+                body,
+                self.max_runs_per_connection,
+            ));
         }
         #[cfg(not(target_family = "wasm"))]
         if socket::requested(cx) {

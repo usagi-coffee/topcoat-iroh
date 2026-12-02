@@ -1,14 +1,15 @@
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote};
 use syn::{
-    FnArg, ItemFn, Pat, ReturnType,
+    ItemFn, ReturnType,
     parse::{Parse, ParseStream},
 };
-use topcoat_core_grammar::paths::{
-    topcoat_inventory, topcoat_launcher, topcoat_view, topcoat_view_macro,
+use topcoat_core_grammar::common::{
+    SignatureExt,
+    paths::{
+        topcoat_context, topcoat_inventory, topcoat_launcher, topcoat_view, topcoat_view_macro,
+    },
 };
-
-use crate::common::HandlerArgs;
 
 pub struct LauncherAttr {}
 
@@ -40,22 +41,14 @@ impl Parse for LauncherItem {
                 "launcher functions cannot be generic",
             ));
         }
-        let args = HandlerArgs::parse(&item, "launcher")?;
-        if args.request().is_some() {
+        if item.sig.inputs.len() > 1 {
             return Err(syn::Error::new_spanned(
                 &item.sig.inputs,
                 "a launcher only accepts an optional `cx: &Cx` parameter",
             ));
         }
-        for arg in &item.sig.inputs {
-            if let FnArg::Typed(arg) = arg
-                && !matches!(&*arg.pat, Pat::Ident(pat) if pat.ident == "cx")
-            {
-                return Err(syn::Error::new_spanned(
-                    &arg.pat,
-                    "the context parameter must be named `cx`",
-                ));
-            }
+        if !item.sig.inputs.is_empty() {
+            item.sig.cx_param()?;
         }
         Ok(Self { item })
     }
@@ -82,7 +75,12 @@ impl Launcher {
 
 impl ToTokens for Launcher {
     fn to_tokens(&self, tokens: &mut TokenStream) {
-        let item = &self.1.item;
+        let mut item = self.1.item.clone();
+        if item.sig.inputs.is_empty() {
+            item.sig
+                .inputs
+                .push(syn::parse_quote!(cx: &#topcoat_context::Cx));
+        }
         let ident = &item.sig.ident;
         quote! {
             #[#topcoat_view_macro::component]
@@ -97,7 +95,7 @@ impl ToTokens for Launcher {
                         ::std::boxed::Box::pin(#topcoat_view::HoistView::new(
                             #topcoat_view::internal::ThenView::new(async move {
                                 let props = <#ident as #topcoat_view::Component>::props_builder().build();
-                                <#ident as #topcoat_view::Component>::render(#ident, cx, props).await
+                                <#ident as #topcoat_view::Component>::render(<#ident as ::core::default::Default>::default(), cx, props).await
                             })
                         ))
                     },

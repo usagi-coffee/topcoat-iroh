@@ -15,7 +15,7 @@ use iroh::{
 use serde::{Deserialize, Serialize};
 use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 use topcoat_core::{
-    context::{Cx, try_app_context, try_request_context},
+    context::{Cx, try_context},
     error::Result,
 };
 use topcoat_router::{
@@ -27,9 +27,7 @@ use topcoat_router::{
 };
 use uuid::Uuid;
 
-use crate::{
-    layer::session::{self, RenderConnection},
-};
+use crate::layer::session::{self, RenderConnection};
 
 /// The versioned iroh protocol for connected page and shard renders.
 pub const IROH_RUNTIME_ALPN: &[u8] = b"topcoat/runtime/1";
@@ -63,7 +61,7 @@ impl IrohTransport {
     #[doc(hidden)]
     #[must_use]
     pub fn from_context(cx: &Cx) -> Option<&Self> {
-        try_request_context(cx).or_else(|| try_app_context(cx))
+        try_context(cx)
     }
 
     /// Creates a transport using `endpoint` and the URL of the generated
@@ -106,7 +104,7 @@ impl IrohTransport {
             return StatusCode::NOT_FOUND.into_response(cx);
         };
         if !transport.peers.is_empty()
-            && try_request_context::<topcoat_router::IrohPeer>(cx)
+            && try_context::<topcoat_router::IrohPeer>(cx)
                 .is_none_or(|peer| !transport.peers.contains(&peer.0))
         {
             return StatusCode::FORBIDDEN.into_response(cx);
@@ -124,7 +122,7 @@ impl IrohTransport {
             Ticket {
                 created: now,
                 peer,
-                app_peer: try_request_context::<topcoat_router::IrohPeer>(cx).map(|peer| peer.0),
+                app_peer: try_context::<topcoat_router::IrohPeer>(cx).map(|peer| peer.0),
                 connection: Arc::new(RenderConnection::from_handshake(cx)),
                 max_runs,
             },
@@ -260,15 +258,15 @@ mod tests {
     use topcoat_router::{Router, request::Request, to_bytes};
 
     use super::*;
-    use crate::RouterBuilderRuntimeExt;
+    use crate::RuntimeLayer;
 
     #[tokio::test]
     async fn expired_tickets_cannot_start_a_session() {
         let endpoint = Endpoint::bind(presets::Minimal).await.unwrap();
         let transport = IrohTransport::new(endpoint.clone(), "/iroh/browser.js");
         let router = Router::builder()
-            .runtime()
-            .app_context(transport.clone())
+            .layer(RuntimeLayer::new())
+            .with(transport.clone())
             .build();
         let response = router
             .handle(

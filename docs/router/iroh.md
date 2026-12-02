@@ -14,7 +14,7 @@ use iroh::{Endpoint, endpoint::presets};
 use topcoat::{
     asset::{AssetBundle, RouterBuilderAssetExt},
     router::{IROH_HTTP_ALPN, IrohService, Router},
-    runtime::{IROH_RUNTIME_ALPN, IrohTransport, RouterBuilderRuntimeExt},
+    runtime::{IROH_RUNTIME_ALPN, IrohTransport, RuntimeLayer},
 };
 
 let endpoint = Endpoint::bind(presets::N0).await?;
@@ -25,8 +25,8 @@ let transport = IrohTransport::new(
 let app = Router::builder()
     // Register application pages, routes, and shards here.
     .assets(AssetBundle::load()?)
-    .app_context(transport.clone())
-    .runtime()
+    .with(transport.clone())
+    .layer(RuntimeLayer::new())
     .build();
 let listener = iroh::protocol::Router::builder(endpoint.clone())
     .accept(IROH_HTTP_ALPN, IrohService::new(app))
@@ -43,7 +43,7 @@ listener.shutdown().await?;
 
 Include `topcoat::runtime::script()` in interactive pages. The runtime's bootstrap request also goes through the launcher, so live rendering does not require an HTTP server. Ordinary views and routes need no runtime script.
 
-Configure the endpoint with a persisted secret key if its address must survive restarts. Its public endpoint ID is an address, not an application credential. Routes and layers must authorize requests as usual. `request_context::<IrohPeer>(cx)` exposes the authenticated peer on requests served by `IrohService`.
+Configure the endpoint with a persisted secret key if its address must survive restarts. Its public endpoint ID is an address, not an application credential. Routes and layers must authorize requests as usual. `context::<IrohPeer>(cx)` exposes the authenticated peer on requests served by `IrohService`.
 
 # Static Launcher
 
@@ -80,11 +80,11 @@ Synthetic service worker responses cannot set browser HTTP cookies. The launcher
 ```rust
 use topcoat::{
     router::Router,
-    session::{HeaderTokenStore, RouterBuilderSessionExt, SessionConfig},
+    session::{HeaderTokenStore, SessionTokenStore},
 };
 
 let app = Router::builder()
-    .sessions(SessionConfig::builder().token_store(HeaderTokenStore).build())
+    .with(SessionTokenStore::new(HeaderTokenStore))
     .build();
 ```
 

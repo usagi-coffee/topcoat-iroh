@@ -5,7 +5,7 @@ use std::{collections::HashMap, sync::Arc};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::{sync::mpsc, task::JoinSet};
-use topcoat_core::context::{Cx, RequestContext};
+use topcoat_core::context::{ContextMap, Cx};
 use topcoat_router::{
     Body, HeaderMap, HeaderName, HeaderValue, Method, RemoteAddr, Router, Uri,
     content::ViewResponseDelivery,
@@ -119,9 +119,9 @@ impl RenderConnection {
             headers,
             remote: extensions(cx).get::<RemoteAddr>().copied(),
             #[cfg(feature = "iroh")]
-            iroh_peer: topcoat_core::context::try_request_context(cx).copied(),
+            iroh_peer: topcoat_core::context::try_context(cx).copied(),
             #[cfg(feature = "iroh")]
-            iroh_transport: topcoat_core::context::try_request_context(cx).cloned(),
+            iroh_transport: topcoat_core::context::try_context(cx).cloned(),
         }
     }
 
@@ -163,7 +163,7 @@ impl RenderConnection {
             let _ = out.send(error.to_message(id)).await;
             return;
         };
-        let mut values = RequestContext::new();
+        let mut values = ContextMap::new();
         values.insert(ConnectedRender);
         values.insert(ViewResponseDelivery::Frames);
         #[cfg(feature = "iroh")]

@@ -11,11 +11,13 @@ categories.workspace = true
 rust-version.workspace = true
 
 [features]
+router = ["dep:topcoat-router"]
 cookie = [
 	"dep:topcoat-cookie",
 ]
 
 [dependencies]
+topcoat-router = { workspace = true, optional = true }
 topcoat-cookie = { workspace = true, optional = true }
 topcoat-core.workspace = true
 

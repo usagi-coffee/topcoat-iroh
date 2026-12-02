@@ -11,7 +11,7 @@ use iroh::{
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
 use tokio_util::io::ReaderStream;
-use topcoat_core::context::RequestContext;
+use topcoat_core::context::ContextMap;
 
 use crate::{Body, HeaderName, HeaderValue, Method, Router, Uri, header, request::Request};
 
@@ -35,7 +35,7 @@ const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct IrohService {
     router: Arc<Router>,
     max_requests: usize,
-    context: RequestContext,
+    context: ContextMap,
     peers: Arc<HashSet<EndpointId>>,
 }
 
@@ -48,7 +48,7 @@ impl IrohService {
         Self {
             router: Arc::new(router),
             max_requests: 128,
-            context: RequestContext::new(),
+            context: ContextMap::new(),
             peers: Arc::default(),
         }
     }
@@ -78,7 +78,7 @@ impl IrohService {
 
     async fn request(
         router: Arc<Router>,
-        mut context: RequestContext,
+        mut context: ContextMap,
         peer: EndpointId,
         mut send: SendStream,
         mut receive: RecvStream,
@@ -197,7 +197,7 @@ impl ProtocolHandler for IrohService {
 }
 
 /// The authenticated iroh endpoint making the current request.
-/// Read it with `request_context::<IrohPeer>(cx)` inside an iroh request.
+/// Read it with `context::<IrohPeer>(cx)` inside an iroh request.
 /// An endpoint identity is not an application login.
 #[derive(Debug, Clone, Copy)]
 pub struct IrohPeer(pub EndpointId);
