@@ -13,6 +13,42 @@ use crate::{BrowserEndpoint, js_error};
 const ALPN: &[u8] = b"topcoat/http/1";
 const MAX_HEAD_SIZE: usize = 64 * 1024;
 
+fn decode_ticket(ticket: &str) -> Result<EndpointAddr, &'static str> {
+    ticket
+        .trim()
+        .parse::<EndpointTicket>()
+        .map(EndpointAddr::from)
+        .map_err(|_| "Invalid server ticket. Paste the complete endpoint ticket.")
+}
+
+/// The public peer and first relay advertised by an endpoint ticket.
+#[wasm_bindgen(getter_with_clone)]
+pub struct AddressTicketInfo {
+    /// Hexadecimal public endpoint ID.
+    #[wasm_bindgen(readonly)]
+    pub endpoint: String,
+    /// First relay URL in ticket address order, or empty when none is advertised.
+    #[wasm_bindgen(readonly)]
+    pub relay: String,
+}
+
+/// Reads the public routing information in a server ticket.
+///
+/// # Errors
+///
+/// Throws a string if the supplied value is not a valid endpoint ticket.
+#[wasm_bindgen(js_name = inspectAddressTicket)]
+pub fn inspect_address_ticket(ticket: &str) -> Result<AddressTicketInfo, JsValue> {
+    let address = decode_ticket(ticket).map_err(js_error)?;
+    Ok(AddressTicketInfo {
+        endpoint: address.id.to_string(),
+        relay: address
+            .relay_urls()
+            .next()
+            .map_or_else(String::new, ToString::to_string),
+    })
+}
+
 #[wasm_bindgen]
 impl BrowserEndpoint {
     /// Connects to an app using an endpoint ID/address or a separate ticket.
@@ -48,11 +84,7 @@ impl BrowserEndpoint {
                 }
                 Err(_) => serde_json::from_str(endpoint).map_err(js_error)?,
             },
-            (None, Some(ticket)) => ticket
-                .parse::<EndpointTicket>()
-                .map_err(js_error)?
-                .endpoint_addr()
-                .clone(),
+            (None, Some(ticket)) => decode_ticket(ticket).map_err(js_error)?,
             _ => return Err(js_error("supply either an endpoint or a ticket")),
         };
         let connection = self
@@ -227,5 +259,38 @@ impl HttpRequest {
         }
         self.reading.wake();
         self.writing.wake();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inspects_ticket_routes_in_address_order() {
+        let endpoint = iroh::SecretKey::from_bytes(&[41; 32]).public();
+        let address = EndpointAddr::new(endpoint).with_ip_addr("192.0.2.1:8800".parse().unwrap());
+        let ticket = EndpointTicket::from(address.clone()).to_string();
+        let info = inspect_address_ticket(&ticket).unwrap();
+        assert_eq!(info.endpoint, endpoint.to_string());
+        assert_eq!(info.relay, "");
+
+        let address = address
+            .with_relay_url("https://z.example/".parse().unwrap())
+            .with_relay_url("https://a.example/".parse().unwrap());
+        let ticket = EndpointTicket::from(address.clone()).to_string();
+        assert_eq!(decode_ticket(&ticket).unwrap(), address);
+        assert_eq!(
+            inspect_address_ticket(&ticket).unwrap().relay,
+            "https://a.example/"
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_ticket() {
+        assert_eq!(
+            decode_ticket("endpoint-not-valid").unwrap_err(),
+            "Invalid server ticket. Paste the complete endpoint ticket.",
+        );
     }
 }

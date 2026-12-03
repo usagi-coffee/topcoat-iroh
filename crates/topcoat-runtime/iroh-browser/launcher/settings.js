@@ -51,7 +51,11 @@ export function connectionSettings(
 	fragment,
 	config,
 	saved,
-	{ fixedDestination = false, recovery = false } = {},
+	{
+		fixedDestination = false,
+		allowAddressTicket = false,
+		recovery = false,
+	} = {},
 ) {
 	if (fixedDestination && !config.endpoint && !config.ticket)
 		throw new Error("This launcher requires a bundled endpoint or ticket");
@@ -59,6 +63,15 @@ export function connectionSettings(
 		!fixedDestination &&
 		(fragment.endpoint !== null || fragment.ticket !== null);
 	let source = config;
+	// A pasted ticket is a deliberate form choice. A new key link belongs
+	// to the bundled server and must never be applied to another saved peer.
+	if (
+		fixedDestination &&
+		allowAddressTicket &&
+		saved.ticket &&
+		fragment.secret == null
+	)
+		source = saved;
 	if (
 		!fixedDestination &&
 		(saved.endpoint || saved.ticket) &&

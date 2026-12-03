@@ -133,7 +133,16 @@ async fn welcome(cx: &Cx) -> Result<impl View> {
 
 The optional `relay` field accepts an HTTPS origin such as `https://relay.example.com`. It selects the browser's home relay and supplies a routing hint for a server specified by endpoint ID. Set a deployment default with `topcoat bundle --iroh-relay https://relay.example.com`. The worker reads the installed default when opening a bookmark for a paired server without a saved relay. Use `launcher::relay()` to show the same default in the form. Clearing the field restores iroh's default relays. The worker saves the selection after a successful connection and reuses it on reconnect. A private relay must admit the browser's paired endpoint and the server.
 
-Here `fixed_destination: true` selects the bundled endpoint or ticket and ignores destination overrides from forms and links. A `#secret` link still supplies a client key. To let users choose a server, omit `fixed_destination` and add inputs named `endpoint` and `ticket`. Supply one destination or leave the destination to the launcher. Use `launcher::endpoint()` and `launcher::ticket()` to render the public build defaults. Use `--iroh-peer` to enforce the server's access policy. Applications that already bind Topcoat signals to their own form can keep using `launcher::connect`.
+Here `fixed_destination: true` selects the bundled server. A `#secret` link can supply a client key for that server. To also accept servers chosen by hand, add an empty optional ticket field to the form. Use the existing `relay` field above and a read-only endpoint display.
+
+```rust
+<label>"Server ticket" <input name="addressTicket" maxlength="8192"></label>
+<label>"Server endpoint" <input name="endpoint" readonly="" value=(launcher::endpoint())></label>
+```
+
+Pasting a ticket fills the server endpoint and first advertised relay. A ticket without a relay leaves the relay field empty. The worker dials the complete ticket and saves it after a successful pairing. Reopening the launcher restores the selection. Clearing the ticket returns to the bundled destination and unlocks the relay field. Links cannot select a server in this mode.
+
+For a launcher that also accepts destination links, omit `fixed_destination` and use the standard `endpoint` and `ticket` fields. Supply one destination or leave both empty to use the launcher default. Use `launcher::endpoint()` and `launcher::ticket()` to render the public build defaults. Use `--iroh-peer` to enforce the server's access policy. Applications that already bind Topcoat signals to their own form can keep using `launcher::connect`.
 
 `launcher::status()` displays connection progress and errors. Spread `(launcher::when(cx, state))` on an element to show it during `Ready`, `Connecting`, `Offline`, `PeerUnreachable`, `NeedsIdentity`, or `Error`. `launcher::retry` attempts the connection again at the current URL. The launcher handles worker registration, stored settings and connection fragments for all of these views.
 

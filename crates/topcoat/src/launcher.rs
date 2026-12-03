@@ -143,8 +143,10 @@ pub async fn script(
     cx: &Cx,
     #[default] auto_connect: bool,
     #[default] require_identity: bool,
-    /// Always use the bundled endpoint or ticket, ignoring destination overrides
-    /// in links and forms. A link can still supply a client key with `#secret`.
+    /// Use the bundled destination and ignore destination links. A `#secret`
+    /// link can supply its client key. To allow manual server selection,
+    /// add an optional `addressTicket` field to a `data-topcoat-connect` form.
+    /// A pasted ticket fills the `endpoint` and `relay` fields.
     #[default]
     fixed_destination: bool,
 ) -> Result<impl View> {

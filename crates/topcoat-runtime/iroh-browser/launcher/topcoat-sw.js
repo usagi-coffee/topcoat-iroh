@@ -6,6 +6,7 @@ import { connectionOptions, withRelayDefault } from "/__topcoat/settings.js";
 import { get, set } from "/__topcoat/storage.js";
 import init, {
 	createEndpoint,
+	inspectAddressTicket,
 } from "/__topcoat/topcoat_runtime_iroh_browser.js";
 import { forward } from "/__topcoat/transport.js";
 
@@ -56,7 +57,7 @@ async function launcherConfig(request) {
 }
 
 let bindings;
-const connect = peerClient(async (secret, relay) => {
+function loadBindings() {
 	bindings ??= init({
 		module_or_path: launcherFile(
 			"/__topcoat/topcoat_runtime_iroh_browser_bg.wasm",
@@ -65,7 +66,25 @@ const connect = peerClient(async (secret, relay) => {
 		bindings = undefined;
 		throw error;
 	});
-	await bindings;
+	return bindings;
+}
+
+async function readTicket(ticket) {
+	if (typeof ticket !== "string" || ticket.length > 8192)
+		throw new Error(
+			"Invalid server ticket. Paste the complete endpoint ticket.",
+		);
+	await loadBindings();
+	const info = inspectAddressTicket(ticket);
+	try {
+		return { endpoint: info.endpoint, relay: info.relay };
+	} finally {
+		info.free();
+	}
+}
+
+const connect = peerClient(async (secret, relay) => {
+	await loadBindings();
 	return createEndpoint(secret, relay);
 });
 
@@ -104,6 +123,16 @@ self.addEventListener("message", (event) => {
 		return;
 	if (event.data?.type === "open-live" || event.data?.type === "keep-live") {
 		liveMessage(event);
+		return;
+	}
+	if (event.data?.type === "inspect-ticket" && event.ports[0]) {
+		const port = event.ports[0];
+		event.waitUntil(
+			readTicket(event.data.ticket).then(
+				(info) => port.postMessage(info),
+				(error) => port.postMessage({ error: String(error), state: "error" }),
+			),
+		);
 		return;
 	}
 	if (event.data?.type !== "configure" || !event.ports[0]) return;

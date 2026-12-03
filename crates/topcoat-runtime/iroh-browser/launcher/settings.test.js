@@ -121,6 +121,42 @@ test("saved relay choices belong to the selected backend", () => {
 	);
 });
 
+test("only a manual-ticket launcher restores its saved server and routes", () => {
+	const config = { endpoint: "bundled", relay: "https://default.example/" };
+	const saved = {
+		endpoint: "",
+		ticket: "saved-route",
+		relay: "",
+		secret: "chosen-key",
+	};
+	const fixed = { fixedDestination: true };
+	const manual = { ...fixed, allowAddressTicket: true };
+	const url = { ...empty, endpoint: "unsolicited" };
+	assert.deepEqual(connectionSettings(url, config, saved, manual), saved);
+	assert.deepEqual(
+		connectionSettings(empty, config, saved, { ...manual, recovery: true }),
+		saved,
+	);
+	assert.deepEqual(connectionSettings(url, config, saved, fixed), {
+		...config,
+		ticket: "",
+		secret: "",
+	});
+	assert.deepEqual(
+		connectionSettings(
+			{ ...url, secret: "key-for-bundle" },
+			config,
+			saved,
+			manual,
+		),
+		{
+			...config,
+			ticket: "",
+			secret: "key-for-bundle",
+		},
+	);
+});
+
 test("bookmarks use the bundled relay only for a matching previously paired peer", () => {
 	const config = { endpoint: "home", relay: "https://relay.example/" };
 	const saved = { endpoint: "home", secret: "key" };

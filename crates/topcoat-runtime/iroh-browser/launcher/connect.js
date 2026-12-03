@@ -66,6 +66,12 @@ function fixedDestination() {
 	);
 }
 
+function allowsAddressTicket() {
+	return Boolean(
+		document.querySelector("form[data-topcoat-connect] [name=addressTicket]"),
+	);
+}
+
 async function readDefaults() {
 	// Read files through the installed worker so they come from the same bundle.
 	await prepareWorker();
@@ -81,10 +87,12 @@ async function readDefaults() {
 	const fixed = fixedDestination();
 	const settings = connectionSettings(fragment, config, saved, {
 		fixedDestination: fixed,
+		allowAddressTicket: fixed && allowsAddressTicket(),
 		recovery: Boolean(document.querySelector('meta[name="topcoat-recovery"]')),
 	});
 	return {
 		settings,
+		bundled: config,
 		fromLink: fragment.present && (!fixed || fragment.secret !== null),
 		wasConnected:
 			Boolean(saved.endpoint || saved.ticket) &&
@@ -118,6 +126,37 @@ export function formSettings(options, selected, fixed = false) {
 		relay: options.relay ?? (sameDestination ? selected.relay : undefined),
 		secret: options.secret ?? (sameDestination ? selected.secret : ""),
 	});
+}
+
+export async function ticketFormSettings(options, selected, bundled, inspect) {
+	const ticket = options.addressTicket.trim();
+	const info = ticket ? await inspect(ticket) : undefined;
+	const destination = ticket ? { ticket } : bundled;
+	let secret = options.secret;
+	if (secret === undefined && selected.secret) {
+		const serverId = async (choice) =>
+			choice.endpoint ||
+			(choice.ticket && (await inspect(choice.ticket)).endpoint);
+		const sameTicket =
+			destination.ticket && destination.ticket === selected.ticket;
+		if (
+			sameTicket ||
+			(info?.endpoint ?? (await serverId(bundled))) ===
+				(await serverId(selected))
+		)
+			secret = selected.secret;
+	}
+	return connectionOptions({
+		endpoint: destination.endpoint,
+		ticket: destination.ticket,
+		relay: info ? info.relay : (options.relay ?? bundled.relay),
+		secret,
+	});
+}
+
+export async function inspectAddressTicket(ticket) {
+	await prepareWorker();
+	return workerRequest({ type: "inspect-ticket", ticket });
 }
 
 export function setState(state, message) {
@@ -159,8 +198,16 @@ async function configureOptions(options) {
 			settings = connectionOptions(options);
 			await prepareWorker();
 		} else {
-			const { settings: selected } = await prepareLauncher();
-			settings = formSettings(options, selected, fixed);
+			const { settings: selected, bundled } = await prepareLauncher();
+			settings =
+				fixed && allowsAddressTicket() && options.addressTicket !== undefined
+					? await ticketFormSettings(
+							options,
+							selected,
+							bundled,
+							inspectAddressTicket,
+						)
+					: formSettings(options, selected, fixed);
 		}
 		if (
 			document.querySelector("script[data-topcoat-require-identity]") &&
@@ -169,7 +216,11 @@ async function configureOptions(options) {
 			failure = "needs-identity";
 			throw new Error("Enter your client identity to connect.");
 		}
-		return await configure(settings);
+		const { endpointId } = await workerRequest({
+			type: "configure",
+			...settings,
+		});
+		return { endpointId };
 	} catch (error) {
 		setState(
 			navigator.onLine ? (error.state ?? failure) : "offline",
@@ -179,16 +230,18 @@ async function configureOptions(options) {
 	}
 }
 
-function configure(settings) {
+function workerRequest(message) {
 	return new Promise((resolve, reject) => {
 		const channel = new MessageChannel();
 		const timeout = setTimeout(() => {
 			channel.port1.close();
 			reject(
-				Object.assign(
-					new Error("Connection timed out. Check that the app is running."),
-					{ state: "peer-unreachable" },
-				),
+				message.type === "inspect-ticket"
+					? new Error("Cannot read the server ticket. Reload the launcher.")
+					: Object.assign(
+							new Error("Connection timed out. Check that the app is running."),
+							{ state: "peer-unreachable" },
+						),
 			);
 		}, 45_000);
 		channel.port1.onmessage = ({ data }) => {
@@ -196,7 +249,7 @@ function configure(settings) {
 			channel.port1.close();
 			if (data.error)
 				reject(Object.assign(new Error(data.error), { state: data.state }));
-			else resolve({ endpointId: data.endpointId });
+			else resolve(data);
 		};
 		try {
 			const worker = navigator.serviceWorker.controller;
@@ -204,7 +257,7 @@ function configure(settings) {
 				throw new Error(
 					"The launcher is no longer controlling this page. Reload to reconnect.",
 				);
-			worker.postMessage({ type: "configure", ...settings }, [channel.port2]);
+			worker.postMessage(message, [channel.port2]);
 		} catch (error) {
 			clearTimeout(timeout);
 			channel.port1.close();

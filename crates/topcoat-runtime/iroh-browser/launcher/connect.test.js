@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { connect, formSettings, retry } from "./connect.js";
+import { connect, formSettings, retry, ticketFormSettings } from "./connect.js";
 import {
 	connectionSettings,
 	initialAction,
@@ -51,6 +51,79 @@ test("a pinned destination accepts a relay change and explicit reset", () => {
 	assert.equal(
 		Object.hasOwn(formSettings({ endpoint: "different" }, selected), "relay"),
 		false,
+	);
+});
+
+test("a manual ticket selects its own peer and relay until cleared", async () => {
+	const bundled = { endpoint: "home", relay: "https://default.example/" };
+	const home = { ...bundled, ticket: "", secret: "home-key" };
+	const info = { endpoint: "away", relay: "https://away.example/" };
+	const inspect = (ticket) => {
+		assert.equal(ticket, "route");
+		return info;
+	};
+	const form = {
+		addressTicket: " route ",
+		endpoint: "untrusted-form-value",
+		relay: "https://stale.example/",
+	};
+	const paired = await ticketFormSettings(
+		{ ...form, secret: "away-key" },
+		home,
+		bundled,
+		inspect,
+	);
+	assert.deepEqual(paired, {
+		endpoint: "",
+		ticket: "route",
+		secret: "away-key",
+		relay: info.relay,
+	});
+	assert.equal(
+		(await ticketFormSettings(form, home, bundled, inspect)).secret,
+		"",
+	);
+	assert.deepEqual(
+		await ticketFormSettings(form, paired, bundled, inspect),
+		paired,
+	);
+	assert.deepEqual(formSettings({}, paired, true), paired);
+	assert.equal(
+		(
+			await ticketFormSettings(
+				{ addressTicket: "new-route" },
+				paired,
+				bundled,
+				() => info,
+			)
+		).secret,
+		paired.secret,
+	);
+
+	assert.deepEqual(
+		await ticketFormSettings({ addressTicket: " " }, paired, bundled, inspect),
+		{
+			...home,
+			secret: "",
+		},
+	);
+	assert.equal(
+		(
+			await ticketFormSettings(
+				{ addressTicket: "", relay: "" },
+				paired,
+				bundled,
+				inspect,
+			)
+		).relay,
+		"",
+	);
+	await assert.rejects(
+		() =>
+			ticketFormSettings(form, paired, bundled, () => {
+				throw new Error("Invalid server ticket");
+			}),
+		/Invalid server ticket/,
 	);
 });
 
