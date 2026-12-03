@@ -147,9 +147,9 @@ export async function ticketFormSettings(options, selected, bundled, inspect) {
 			secret = selected.secret;
 	}
 	return connectionOptions({
-		endpoint: destination.endpoint,
-		ticket: destination.ticket,
-		relay: info ? info.relay : (options.relay ?? bundled.relay),
+		endpoint: destination.endpoint ?? "",
+		ticket: destination.ticket ?? "",
+		relay: info ? info.relay : (options.relay ?? bundled.relay ?? undefined),
 		secret,
 	});
 }

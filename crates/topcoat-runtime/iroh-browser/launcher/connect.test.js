@@ -55,7 +55,11 @@ test("a pinned destination accepts a relay change and explicit reset", () => {
 });
 
 test("a manual ticket selects its own peer and relay until cleared", async () => {
-	const bundled = { endpoint: "home", relay: "https://default.example/" };
+	const bundled = {
+		endpoint: "home",
+		ticket: null,
+		relay: "https://default.example/",
+	};
 	const home = { ...bundled, ticket: "", secret: "home-key" };
 	const info = { endpoint: "away", relay: "https://away.example/" };
 	const inspect = (ticket) => {
@@ -125,6 +129,26 @@ test("a manual ticket selects its own peer and relay until cleared", async () =>
 			}),
 		/Invalid server ticket/,
 	);
+});
+
+test("clearing a manual ticket uses a bundled ticket and its optional relay", async () => {
+	const bundled = { endpoint: null, ticket: "default-route", relay: null };
+	const previous = {
+		endpoint: "",
+		ticket: "manual-route",
+		secret: "manual-key",
+	};
+	const settings = await ticketFormSettings(
+		{ addressTicket: "", secret: "selected-key" },
+		previous,
+		bundled,
+		() => assert.fail("clearing the field should use the bundled destination"),
+	);
+	assert.deepEqual(settings, {
+		endpoint: "",
+		ticket: "default-route",
+		secret: "selected-key",
+	});
 });
 
 test("connection errors distinguish validation, missing identity, and a failed peer", async () => {
