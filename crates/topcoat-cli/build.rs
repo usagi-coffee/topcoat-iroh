@@ -3,7 +3,8 @@ use std::{env, fmt::Write, fs, path::Path};
 use toml::{Table, Value};
 
 fn main() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let manifest_dir = env::var_os("CARGO_MANIFEST_DIR").unwrap();
+    let root = Path::new(&manifest_dir).join("../..");
     let browser = root.join("crates/topcoat-runtime/iroh-browser");
     let workspace: Value = toml::from_str(&read(&root.join("Cargo.toml"))).unwrap();
     let mut manifest: Value = toml::from_str(&read(&browser.join("Cargo.toml"))).unwrap();
