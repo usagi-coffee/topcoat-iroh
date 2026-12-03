@@ -11,7 +11,7 @@ use std::{
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use iroh::{
-    Endpoint,
+    Endpoint, EndpointId,
     endpoint::{Connection, RecvStream, SendStream, presets},
 };
 use serde_json::{Value, json};
@@ -20,7 +20,7 @@ use topcoat::{
     Result,
     context::{Cx, context},
     router::{
-        Body, IrohPeer, Router,
+        Body, IrohCloseReason, IrohConnectionEvent, IrohDenyReason, IrohPeer, Router,
         error::forbidden,
         page,
         request::{Request, headers},
@@ -239,8 +239,17 @@ async fn iroh_renders_pages_and_shards_and_cancels_runs() {
 
 #[tokio::test]
 async fn tickets_require_the_http_origin_and_bound_peer_and_cannot_be_replayed() {
+    use IrohCloseReason::{Finished, PeerClosed, TransportError};
+    use IrohConnectionEvent::{Authorized, Closed, Connected, Denied};
+    use IrohDenyReason::TicketRejected;
+
+    let rejected = [Connected, Denied(TicketRejected), Closed(Finished)];
+    let (observed, mut events) = tokio::sync::mpsc::unbounded_channel();
     let server = Endpoint::bind(presets::Minimal).await.unwrap();
-    let transport = IrohTransport::new(server.clone(), "/iroh/browser.js");
+    let transport =
+        IrohTransport::new(server.clone(), "/iroh/browser.js").on_connection(move |peer, event| {
+            let _ = observed.send((peer, event));
+        });
     let listener = iroh::protocol::Router::builder(server.clone())
         .accept(IROH_RUNTIME_ALPN, transport.clone())
         .spawn();
@@ -261,16 +270,45 @@ async fn tickets_require_the_http_origin_and_bound_peer_and_cannot_be_replayed()
     tokio::time::timeout(Duration::from_secs(5), wrong.connection.closed())
         .await
         .unwrap();
+    expect_events(&mut events, stranger.id(), &rejected).await;
     let mut right = Client::connect(&peer, server.addr(), &bootstrap["ticket"]).await;
     right.run(1).await;
     assert_eq!(right.frame().await["frame"]["status"], 404);
+    expect_events(&mut events, peer.id(), &[Connected, Authorized]).await;
+    right.connection.close(0u32.into(), b"disconnect");
+    expect_events(&mut events, peer.id(), &[Closed(PeerClosed)]).await;
     let replay = Client::connect(&peer, server.addr(), &bootstrap["ticket"]).await;
     tokio::time::timeout(Duration::from_secs(5), replay.connection.closed())
         .await
         .unwrap();
+    expect_events(&mut events, peer.id(), &rejected).await;
+    let malformed = Client::connect(&peer, server.addr(), &Value::Null).await;
+    expect_events(&mut events, peer.id(), &rejected).await;
+    drop(malformed);
+    let incomplete = peer
+        .connect(server.addr(), IROH_RUNTIME_ALPN)
+        .await
+        .unwrap();
+    let (mut send, _receive) = incomplete.open_bi().await.unwrap();
+    send.finish().unwrap();
+    expect_events(&mut events, peer.id(), &[Connected, Closed(TransportError)]).await;
     listener.shutdown().await.unwrap();
     peer.close().await;
     stranger.close().await;
+}
+
+async fn expect_events(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<(EndpointId, IrohConnectionEvent)>,
+    peer: EndpointId,
+    expected: &[IrohConnectionEvent],
+) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for &event in expected {
+            assert_eq!(events.recv().await, Some((peer, event)));
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -278,8 +316,12 @@ async fn connected_renders_preserve_the_authenticated_launcher_peer() {
     for request_transport in [false, true] {
         let launcher_peer = iroh::SecretKey::from_bytes(&[17; 32]).public();
         let server = Endpoint::bind(presets::Minimal).await.unwrap();
-        let transport =
-            IrohTransport::new(server.clone(), "/iroh/browser.js").allow_peers([launcher_peer]);
+        let (observed, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let transport = IrohTransport::new(server.clone(), "/iroh/browser.js")
+            .allow_peers([launcher_peer])
+            .on_connection(move |peer, event| {
+                let _ = observed.send((peer, event));
+            });
         let listener = iroh::protocol::Router::builder(server.clone())
             .accept(IROH_RUNTIME_ALPN, transport.clone())
             .spawn();
@@ -312,6 +354,17 @@ async fn connected_renders_preserve_the_authenticated_launcher_peer() {
             )
             .await;
         assert_eq!(denied.status(), 403);
+        let _attempt = runtime_peer.connect(server.addr(), IROH_RUNTIME_ALPN).await;
+        expect_events(
+            &mut events,
+            runtime_peer.id(),
+            &[
+                IrohConnectionEvent::Connected,
+                IrohConnectionEvent::Denied(IrohDenyReason::TicketRejected),
+                IrohConnectionEvent::Closed(IrohCloseReason::Finished),
+            ],
+        )
+        .await;
         let response = router
             .handle_with(
                 Request::builder()

@@ -19,7 +19,8 @@ use topcoat_core::{
     error::Result,
 };
 use topcoat_router::{
-    Body, Method, StatusCode,
+    Body, IrohCloseReason, IrohConnectionCallback, IrohConnectionObservation, IrohDenyReason,
+    Method, StatusCode,
     content::Json,
     header,
     request::{FromRequest, headers, method},
@@ -54,6 +55,7 @@ pub struct IrohTransport {
     browser_module: String,
     tickets: Arc<Mutex<HashMap<Uuid, Ticket>>>,
     peers: Arc<HashSet<EndpointId>>,
+    on_connection: Option<Arc<IrohConnectionCallback>>,
 }
 
 impl IrohTransport {
@@ -74,6 +76,7 @@ impl IrohTransport {
             browser_module: browser_module.into(),
             tickets: Arc::default(),
             peers: Arc::default(),
+            on_connection: None,
         }
     }
 
@@ -83,6 +86,16 @@ impl IrohTransport {
     #[must_use]
     pub fn allow_peers(mut self, peers: impl IntoIterator<Item = EndpointId>) -> Self {
         self.peers = Arc::new(peers.into_iter().collect());
+        self
+    }
+
+    /// Observes live connections and the outcome of single-use ticket validation.
+    #[must_use]
+    pub fn on_connection(
+        mut self,
+        callback: impl Fn(EndpointId, topcoat_router::IrohConnectionEvent) + Send + Sync + 'static,
+    ) -> Self {
+        self.on_connection = Some(Arc::new(callback));
         self
     }
 
@@ -171,8 +184,12 @@ impl IrohTransport {
                 .is_some_and(|peer| self.peers.contains(&peer))
     }
 
-    async fn serve(&self, connection: &Connection) -> std::result::Result<(), AcceptError> {
-        let (ticket, send, receive) = tokio::time::timeout(TICKET_LIFETIME, async {
+    async fn serve(
+        &self,
+        connection: &Connection,
+        events: &mut IrohConnectionObservation<'_>,
+    ) -> std::result::Result<(), AcceptError> {
+        let (first, send, mut receive) = tokio::time::timeout(TICKET_LIFETIME, async {
             let (send, receive) = connection.accept_bi().await?;
             let codec = LengthDelimitedCodec::builder()
                 .max_frame_length(1024)
@@ -182,13 +199,28 @@ impl IrohTransport {
                 .next()
                 .await
                 .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))??;
-            let hello: Hello = serde_json::from_slice(&first).map_err(io::Error::other)?;
-            let ticket = self.redeem(hello.ticket, connection.remote_id())?;
-            receive.decoder_mut().set_max_frame_length(MAX_MESSAGE_SIZE);
-            Ok::<_, AcceptError>((ticket, send, receive))
+            Ok::<_, AcceptError>((first, send, receive))
         })
         .await
-        .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error))??;
+        .map_err(|error| {
+            events.finish(IrohCloseReason::TimedOut);
+            io::Error::new(io::ErrorKind::TimedOut, error)
+        })?
+        .inspect_err(|_| {
+            events.finish(match IrohCloseReason::from_connection(connection) {
+                IrohCloseReason::Finished => IrohCloseReason::TransportError,
+                reason => reason,
+            });
+        })?;
+        let ticket = serde_json::from_slice::<Hello>(&first)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid runtime handshake"))
+            .and_then(|hello| self.redeem(hello.ticket, connection.remote_id()))
+            .inspect_err(|_| {
+                events.denied(IrohDenyReason::TicketRejected);
+                events.finish(IrohCloseReason::Finished);
+            })?;
+        events.authorized();
+        receive.decoder_mut().set_max_frame_length(MAX_MESSAGE_SIZE);
         let codec = LengthDelimitedCodec::builder()
             .max_frame_length(MAX_MESSAGE_SIZE)
             .new_codec();
@@ -198,6 +230,7 @@ impl IrohTransport {
             frame.and_then(|bytes| String::from_utf8(bytes.to_vec()).map_err(io::Error::other))
         });
         session::run(ticket.connection, send, receive, ticket.max_runs).await;
+        events.finish(IrohCloseReason::from_connection(connection));
         Ok(())
     }
 }
@@ -212,6 +245,8 @@ impl fmt::Debug for IrohTransport {
 
 impl ProtocolHandler for IrohTransport {
     async fn accept(&self, connection: Connection) -> std::result::Result<(), AcceptError> {
+        let peer = connection.remote_id();
+        let mut events = IrohConnectionObservation::new(self.on_connection.as_deref(), peer);
         if !self.peers.is_empty()
             && !self
                 .tickets
@@ -219,15 +254,17 @@ impl ProtocolHandler for IrohTransport {
                 .expect("ticket lock poisoned")
                 .values()
                 .any(|ticket| {
-                    ticket.peer == connection.remote_id()
+                    ticket.peer == peer
                         && ticket.created.elapsed() < TICKET_LIFETIME
                         && self.permits(ticket)
                 })
         {
+            events.denied(IrohDenyReason::TicketRejected);
+            events.finish(IrohCloseReason::Finished);
             connection.close(403u32.into(), b"peer not allowed");
             return Ok(());
         }
-        let result = self.serve(&connection).await;
+        let result = self.serve(&connection, &mut events).await;
         connection.close(0u32.into(), b"runtime session ended");
         result
     }

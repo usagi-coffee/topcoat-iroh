@@ -18,7 +18,10 @@ use topcoat::{
     context::{Cx, context},
     router::{request::headers, response::Response, route},
 };
-use topcoat_router::{Body, IROH_HTTP_ALPN, IrohPeer, IrohService, Router};
+use topcoat_router::{
+    Body, IROH_HTTP_ALPN, IrohCloseReason, IrohConnectionEvent, IrohDenyReason, IrohPeer,
+    IrohService, Router,
+};
 
 #[route(POST "/echo")]
 async fn echo(cx: &Cx, body: Body) -> Result<Response> {
@@ -134,15 +137,18 @@ async fn streams_binary_requests_and_cancels_independent_renders_without_http() 
 }
 
 #[tokio::test]
-async fn a_peer_allowlist_drops_unlisted_connections() {
+async fn peer_allowlist_reports_authorization_and_close_events_for_each_connection() {
     let server = Endpoint::bind(presets::Minimal).await.unwrap();
     let allowed = Endpoint::bind(presets::Minimal).await.unwrap();
     let denied = Endpoint::bind(presets::Minimal).await.unwrap();
+    let (events, mut observed) = tokio::sync::mpsc::unbounded_channel();
+    let service = IrohService::new(Router::builder().build())
+        .allow_peers([allowed.id()])
+        .on_connection(move |peer, event| {
+            events.send((peer, event)).unwrap();
+        });
     let listener = iroh::protocol::Router::builder(server.clone())
-        .accept(
-            IROH_HTTP_ALPN,
-            IrohService::new(Router::builder().build()).allow_peers([allowed.id()]),
-        )
+        .accept(IROH_HTTP_ALPN, service)
         .spawn();
     let connection = allowed
         .connect(server.addr(), IROH_HTTP_ALPN)
@@ -151,12 +157,30 @@ async fn a_peer_allowlist_drops_unlisted_connections() {
     let (mut send, mut receive) = open(&connection, "GET", "/missing").await;
     send.finish().unwrap();
     assert_eq!(head(&mut receive).await["status"], 404);
-    if let Ok(connection) = denied.connect(server.addr(), IROH_HTTP_ALPN).await {
-        tokio::time::timeout(Duration::from_secs(5), connection.closed())
-            .await
-            .unwrap();
-    }
+    connection.close(0u32.into(), b"client done");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for expected in [
+            IrohConnectionEvent::Connected,
+            IrohConnectionEvent::Authorized,
+            IrohConnectionEvent::Closed(IrohCloseReason::PeerClosed),
+        ] {
+            assert_eq!(observed.recv().await, Some((allowed.id(), expected)));
+        }
+        if let Ok(connection) = denied.connect(server.addr(), IROH_HTTP_ALPN).await {
+            connection.closed().await;
+        }
+        for expected in [
+            IrohConnectionEvent::Connected,
+            IrohConnectionEvent::Denied(IrohDenyReason::PeerNotAllowed),
+            IrohConnectionEvent::Closed(IrohCloseReason::Finished),
+        ] {
+            assert_eq!(observed.recv().await, Some((denied.id(), expected)));
+        }
+    })
+    .await
+    .expect("both direct clients must produce their authorization and closure events");
     allowed.close().await;
     denied.close().await;
     listener.shutdown().await.unwrap();
+    assert!(observed.try_recv().is_err());
 }

@@ -45,6 +45,8 @@ Include `topcoat::runtime::script()` in interactive pages. The runtime's bootstr
 
 Configure the endpoint with a persisted secret key if its address must survive restarts. Its public endpoint ID is an address, not an application credential. Routes and layers must authorize requests as usual. `context::<IrohPeer>(cx)` exposes the authenticated peer on requests served by `IrohService`.
 
+To observe individual connections, set `.on_connection(|peer, event| ...)` on `IrohService` for HTTP and on `IrohTransport` for live sessions. The callback receives the authenticated public endpoint ID, the protocol's authorization decision, and a final close event. A live session is authorized when the server redeems its single-use ticket. Formatting the event displays a short reason for denial or closure.
+
 # Static Launcher
 
 Use this fork's CLI to build a launcher written with `view!` and package it with the server:

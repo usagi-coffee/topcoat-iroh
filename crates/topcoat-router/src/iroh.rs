@@ -15,6 +15,9 @@ use topcoat_core::context::ContextMap;
 
 use crate::{Body, HeaderName, HeaderValue, Method, Router, Uri, header, request::Request};
 
+mod lifecycle;
+pub use lifecycle::*;
+
 /// The protocol used by the static browser launcher to request app resources.
 pub const IROH_HTTP_ALPN: &[u8] = b"topcoat/http/1";
 
@@ -37,6 +40,7 @@ pub struct IrohService {
     max_requests: usize,
     context: ContextMap,
     peers: Arc<HashSet<EndpointId>>,
+    on_connection: Option<Arc<IrohConnectionCallback>>,
 }
 
 impl IrohService {
@@ -50,6 +54,7 @@ impl IrohService {
             max_requests: 128,
             context: ContextMap::new(),
             peers: Arc::default(),
+            on_connection: None,
         }
     }
 
@@ -65,6 +70,17 @@ impl IrohService {
     #[must_use]
     pub fn allow_peers(mut self, peers: impl IntoIterator<Item = EndpointId>) -> Self {
         self.peers = Arc::new(peers.into_iter().collect());
+        self
+    }
+
+    /// Observes authenticated peers, allowlist decisions and connection termination.
+    /// The callback runs synchronously on the protocol handler and should return promptly.
+    #[must_use]
+    pub fn on_connection(
+        mut self,
+        callback: impl Fn(EndpointId, IrohConnectionEvent) + Send + Sync + 'static,
+    ) -> Self {
+        self.on_connection = Some(Arc::new(callback));
         self
     }
 
@@ -164,10 +180,15 @@ impl std::fmt::Debug for IrohService {
 
 impl ProtocolHandler for IrohService {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
-        if !self.peers.is_empty() && !self.peers.contains(&connection.remote_id()) {
+        let peer = connection.remote_id();
+        let mut events = IrohConnectionObservation::new(self.on_connection.as_deref(), peer);
+        if !self.peers.is_empty() && !self.peers.contains(&peer) {
+            events.denied(IrohDenyReason::PeerNotAllowed);
             connection.close(403u32.into(), b"peer not allowed");
+            events.finish(IrohCloseReason::Finished);
             return Ok(());
         }
+        events.authorized();
         let mut requests = JoinSet::new();
         loop {
             let incoming = tokio::select! {
@@ -186,12 +207,13 @@ impl ProtocolHandler for IrohService {
             requests.spawn(Self::request(
                 Arc::clone(&self.router),
                 self.context.clone(),
-                connection.remote_id(),
+                peer,
                 send,
                 receive,
             ));
         }
         // Dropping the set aborts unfinished requests when the peer disconnects.
+        events.finish(IrohCloseReason::from_connection(&connection));
         Ok(())
     }
 }
