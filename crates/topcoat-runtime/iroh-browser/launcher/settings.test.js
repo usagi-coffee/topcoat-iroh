@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { connectionOptions, connectionSettings } from "./settings.js";
+import {
+	connectionOptions,
+	connectionSettings,
+	withRelayDefault,
+} from "./settings.js";
 
 const empty = { endpoint: null, ticket: null, secret: null };
 
@@ -63,4 +67,76 @@ test("reconnecting retains a saved identity only for the same destination", () =
 		connectionSettings(empty, { endpoint: "other" }, saved).secret,
 		"",
 	);
+});
+
+test("the optional relay identifies an HTTPS origin", () => {
+	const options = { endpoint: "peer" };
+	assert.equal(
+		connectionOptions({ ...options, relay: " https://Relay.Example:443 " })
+			.relay,
+		"https://relay.example/",
+	);
+	assert.equal(
+		connectionOptions({ ...options, relay: "https://relay.example:8443/" })
+			.relay,
+		"https://relay.example:8443/",
+	);
+	assert.equal(connectionOptions({ ...options, relay: "  " }).relay, "");
+	assert.equal(Object.hasOwn(connectionOptions(options), "relay"), false);
+	for (const relay of [
+		42,
+		"//relay.example",
+		"http://relay.example",
+		"https://account:password@relay.example",
+		"https://@relay.example",
+		"https:relay.example",
+		"https://relay.example/test/..",
+		"https://relay.example/other",
+		"https://relay.example/?value=1",
+		"https://relay.example/#section",
+	]) {
+		assert.throws(
+			() => connectionOptions({ ...options, relay }),
+			String(relay),
+		);
+	}
+});
+
+test("saved relay choices belong to the selected backend", () => {
+	const fixed = { fixedDestination: true };
+	const config = { endpoint: "home", relay: "https://configured.example/" };
+	const saved = { endpoint: "home", relay: "https://saved.example/" };
+	const select = (connection) =>
+		connectionSettings(empty, config, connection, fixed);
+	assert.equal(select(saved).relay, saved.relay);
+	assert.equal(select({ ...saved, relay: "" }).relay, "");
+	assert.equal(select({ endpoint: "home" }).relay, config.relay);
+	assert.equal(select({ ...saved, endpoint: "old-home" }).relay, config.relay);
+	assert.equal(
+		Object.hasOwn(
+			connectionSettings(empty, { endpoint: "other" }, saved, fixed),
+			"relay",
+		),
+		false,
+	);
+});
+
+test("bookmarks use the bundled relay only for a matching previously paired peer", () => {
+	const config = { endpoint: "home", relay: "https://relay.example/" };
+	const saved = { endpoint: "home", secret: "key" };
+	assert.deepEqual(withRelayDefault(saved, config), {
+		...saved,
+		relay: config.relay,
+	});
+	assert.deepEqual(withRelayDefault({ ...saved, relay: "" }, config), {
+		...saved,
+		relay: "",
+	});
+	assert.equal(
+		withRelayDefault(saved, { ...config, endpoint: "other" }),
+		saved,
+	);
+	assert.equal(withRelayDefault(saved, { ...config, ticket: "ticket" }), saved);
+	assert.equal(withRelayDefault(saved, undefined), saved);
+	assert.equal(withRelayDefault(saved, { endpoint: "home" }), saved);
 });

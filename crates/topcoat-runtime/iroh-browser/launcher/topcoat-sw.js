@@ -1,6 +1,8 @@
+import { bootstrapLive, liveSessions } from "/__topcoat/live.js";
 import { launcherDocument, withRecovery } from "/__topcoat/offline.js";
+import { peerClient, PeerConnectionError } from "/__topcoat/peer.js";
 import { files, version } from "/__topcoat/precache.js";
-import { connectionOptions } from "/__topcoat/settings.js";
+import { connectionOptions, withRelayDefault } from "/__topcoat/settings.js";
 import { get, set } from "/__topcoat/storage.js";
 import init, {
 	createEndpoint,
@@ -9,6 +11,22 @@ import { forward } from "/__topcoat/transport.js";
 
 const cachePrefix = "topcoat-iroh-launcher-";
 const cacheName = cachePrefix + version;
+const configPath = "/__topcoat/config.json";
+let cachedConfig;
+
+async function applyBundledRelay(settings) {
+	if (settings.relay !== undefined || (!settings.endpoint && !settings.ticket))
+		return settings;
+	cachedConfig ??= caches
+		.open(cacheName)
+		.then((cache) => cache.match(configPath))
+		.then((response) => response?.json())
+		.catch((error) => {
+			cachedConfig = undefined;
+			throw error;
+		});
+	return withRelayDefault(settings, await cachedConfig);
+}
 
 async function launcherFile(path) {
 	const cache = await caches.open(cacheName);
@@ -17,7 +35,6 @@ async function launcherFile(path) {
 
 // Standalone hosts can edit the destination without rebuilding the launcher.
 async function launcherConfig(request) {
-	const path = "/__topcoat/config.json";
 	const cache = await caches.open(cacheName);
 	let response;
 	try {
@@ -27,45 +44,19 @@ async function launcherConfig(request) {
 		});
 	} catch (error) {
 		if (request.signal.aborted) throw error;
-		const saved = await cache.match(path);
+		const saved = await cache.match(configPath);
 		if (!saved) throw error;
 		return saved;
 	}
-	if (response.ok) await cache.put(path, response.clone());
+	if (response.ok) {
+		await cache.put(configPath, response.clone());
+		cachedConfig = undefined;
+	}
 	return response;
 }
 
-class PeerConnectionError extends Error {}
-
 let bindings;
-let client;
-
-async function connect({ endpoint, ticket, secret }) {
-	if (
-		client &&
-		(client.endpoint !== endpoint ||
-			client.ticket !== ticket ||
-			client.secret !== secret)
-	) {
-		const previous = client;
-		client = undefined;
-		void previous.ready
-			.then(async ({ clientEndpoint, connection }) => {
-				connection.close();
-				await clientEndpoint.close();
-			})
-			.catch(() => {});
-	}
-	if (client) {
-		const cached = client;
-		const current = await cached.ready;
-		if (!current.connection.isClosed()) return current;
-		if (client === cached) {
-			client = undefined;
-			void current.clientEndpoint.close();
-		}
-		return connect({ endpoint, ticket, secret });
-	}
+const connect = peerClient(async (secret, relay) => {
 	bindings ??= init({
 		module_or_path: launcherFile(
 			"/__topcoat/topcoat_runtime_iroh_browser_bg.wasm",
@@ -74,38 +65,9 @@ async function connect({ endpoint, ticket, secret }) {
 		bindings = undefined;
 		throw error;
 	});
-	const pending = {
-		endpoint,
-		ticket,
-		secret,
-		ready: (async () => {
-			await bindings;
-			const clientEndpoint = await createEndpoint(secret || undefined);
-			try {
-				return {
-					clientEndpoint,
-					connection: await clientEndpoint.connectHttp(
-						endpoint || undefined,
-						ticket || undefined,
-					),
-				};
-			} catch (error) {
-				await clientEndpoint.close();
-				clientEndpoint.free();
-				if (error instanceof Error)
-					throw new PeerConnectionError(error.message, { cause: error });
-				throw error;
-			}
-		})(),
-	};
-	client = pending;
-	try {
-		return await pending.ready;
-	} catch (error) {
-		if (client === pending) client = undefined;
-		throw error;
-	}
-}
+	await bindings;
+	return createEndpoint(secret, relay);
+});
 
 self.addEventListener("install", (event) => {
 	event.waitUntil(
@@ -133,15 +95,48 @@ self.addEventListener("activate", (event) => {
 	);
 });
 let configuring = Promise.resolve();
+const liveMessage = liveSessions(openLive);
 self.addEventListener("message", (event) => {
-	if (event.data?.type !== "configure" || !event.source || !event.ports[0])
+	if (
+		event.source?.type !== "window" ||
+		new URL(event.source.url).origin !== self.location.origin
+	)
 		return;
-	if (new URL(event.source.url).origin !== self.location.origin) return;
+	if (event.data?.type === "open-live" || event.data?.type === "keep-live") {
+		liveMessage(event);
+		return;
+	}
+	if (event.data?.type !== "configure" || !event.ports[0]) return;
 	configuring = configuring.then(async () => {
 		try {
-			const settings = connectionOptions(event.data);
-			const { clientEndpoint } = await connect(settings);
-			await set("connection", settings);
+			const saved = await get("connection");
+			const options = withRelayDefault(event.data, saved);
+			const settings = connectionOptions(await applyBundledRelay(options));
+			const { clientEndpoint, connection } = await connect(settings);
+			if (
+				["endpoint", "ticket", "secret", "relay"].some(
+					(key) => settings[key] !== saved?.[key],
+				)
+			) {
+				// The peer applies its allowlist after QUIC connects. Confirm it
+				// accepts a bodyless request before saving a changed pairing.
+				try {
+					await forward(
+						new Request(new URL("/__topcoat/pair", self.location.origin), {
+							method: "HEAD",
+							credentials: "omit",
+							signal: AbortSignal.timeout(10_000),
+						}),
+						connection,
+					);
+				} catch (error) {
+					throw new PeerConnectionError(
+						"Peer did not accept the pairing request",
+						{ cause: error },
+					);
+				}
+				await set("connection", settings);
+			}
 			event.ports[0].postMessage({ ok: true, endpointId: clientEndpoint.id() });
 		} catch (error) {
 			event.ports[0].postMessage({
@@ -162,32 +157,53 @@ async function launcher(recovery) {
 	};
 }
 
-async function appRequest(request, signal, connected) {
-	const settings = (await get("connection")) ?? {
-		endpoint: (await get("endpoint")) ?? "",
-		ticket: "",
-		secret: "",
+async function savedSettings() {
+	await configuring;
+	return (
+		(await get("connection")) ?? {
+			endpoint: (await get("endpoint")) ?? "",
+			ticket: "",
+			secret: "",
+		}
+	);
+}
+
+async function appConnection(settings) {
+	const selected = connectionOptions(await applyBundledRelay(settings));
+	const { endpoint, ticket, secret } = selected;
+	const { connection, clientEndpoint } = await connect(selected);
+	let sessionKey = ticket ? `session:ticket:${ticket}` : `session:${endpoint}`;
+	if (secret) sessionKey += `:${clientEndpoint.id()}`;
+	return {
+		connection,
+		clientEndpoint,
+		sessions: {
+			get: () => get(sessionKey),
+			set: (value) => set(sessionKey, value),
+		},
 	};
-	const { endpoint, ticket, secret } = settings;
-	if (!endpoint && !ticket) {
+}
+
+function openLive(path, signal) {
+	return bootstrapLive(path, self.location.origin, signal, async () =>
+		appConnection(await savedSettings()),
+	);
+}
+
+async function appRequest(request, signal, connected) {
+	const settings = await savedSettings();
+	if (!settings.endpoint && !settings.ticket) {
 		if (request.method === "GET" && request.mode === "navigate")
 			return launcher();
 		throw new Error("Open the launcher to connect to an app");
 	}
-	const { connection, clientEndpoint } = await connect(
-		connectionOptions(settings),
-	);
+	const { connection, sessions } = await appConnection(settings);
 	signal.throwIfAborted();
 	connected?.();
-	let sessionKey = ticket ? `session:ticket:${ticket}` : `session:${endpoint}`;
-	if (secret) sessionKey += `:${clientEndpoint.id()}`;
 	return forward(
 		signal === request.signal ? request : new Request(request, { signal }),
 		connection,
-		{
-			get: () => get(sessionKey),
-			set: (value) => set(sessionKey, value),
-		},
+		sessions,
 	);
 }
 
@@ -195,7 +211,7 @@ self.addEventListener("fetch", (event) => {
 	const request = event.request;
 	const url = new URL(request.url);
 	if (url.origin !== self.location.origin) return;
-	if (request.method === "GET" && url.pathname === "/__topcoat/config.json") {
+	if (request.method === "GET" && url.pathname === configPath) {
 		event.respondWith(launcherConfig(request));
 		return;
 	}

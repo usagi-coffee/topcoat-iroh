@@ -40,6 +40,7 @@ function fixture() {
 		endpoint,
 		load,
 		init,
+		createEndpoint,
 		fetch,
 		open,
 		receive: (data: string) => message?.(data),
@@ -52,6 +53,7 @@ it("bootstraps with HTTP credentials and sends the ticket to the advertised peer
 	const received = vi.fn();
 	socket.addEventListener("message", received);
 	await vi.waitFor(() => expect(socket.readyState).toBe(1));
+	expect(f.createEndpoint).toHaveBeenCalledWith();
 	expect(f.fetch).toHaveBeenCalledWith(
 		new URL("https://app.example/room?q=1"),
 		expect.objectContaining({
@@ -72,6 +74,111 @@ it("bootstraps with HTTP credentials and sends the ticket to the advertised peer
 	socket.close();
 	expect(f.connection.close).toHaveBeenCalledOnce();
 	expect(f.endpoint.close).toHaveBeenCalledOnce();
+});
+
+function workerFixture() {
+	let current!: MessagePort;
+	const container = Object.assign(new EventTarget(), {
+		getRegistration: vi.fn(async () => ({ update: vi.fn() })),
+		controller: {
+			scriptURL: new URL("/topcoat-sw.js", location.href).href,
+			postMessage: vi.fn((_message: unknown, [port]: MessagePort[] = []) => {
+				if (!port) return;
+				current = port;
+				current.start();
+			}),
+		},
+	});
+	vi.stubGlobal("navigator", { serviceWorker: container });
+	return { container, port: () => current };
+}
+
+it("uses the worker's paired endpoint and delivers ordered live frames without loading page Wasm", async () => {
+	const worker = workerFixture();
+	const f = fixture();
+	const socket = f.open("wss://app.example/room?q=1", "topcoat-runtime");
+	const received = vi.fn();
+	socket.addEventListener("message", received);
+	const port = worker.port();
+	const seen: string[] = [];
+	port.onmessage = ({ data }) => {
+		seen.push(data.type === "send" ? data.message : data.type);
+		if (data.type === "send") port.postMessage({ type: "sent" });
+	};
+	expect(worker.container.controller.postMessage.mock.calls[0]?.[0]).toEqual({
+		type: "open-live",
+		id: expect.any(String),
+		url: "https://app.example/room?q=1",
+	});
+	port.postMessage({ type: "open" });
+	await vi.waitFor(() => expect(seen).toContain("read"));
+	socket.send("first");
+	socket.send("second");
+	await vi.waitFor(() => expect(seen).toEqual(["read", "first", "second"]));
+	port.postMessage({ type: "message", message: "time" });
+	await vi.waitFor(() => expect(received).toHaveBeenCalledOnce());
+	expect((received.mock.calls[0]?.[0] as MessageEvent).data).toBe("time");
+	socket.close();
+	await vi.waitFor(() => expect(seen).toContain("close"));
+	expect(f.load).not.toHaveBeenCalled();
+	expect(f.fetch).not.toHaveBeenCalled();
+	port.close();
+});
+
+it("cancels a pending worker bootstrap and reconnects through the current controller", async () => {
+	const worker = workerFixture();
+	const f = fixture();
+	const first = f.open("ws://app.example/", "topcoat-runtime");
+	const port = worker.port();
+	const closed = vi.fn();
+	port.onmessage = ({ data }) => closed(data.type);
+	worker.container.dispatchEvent(new Event("controllerchange"));
+	await vi.waitFor(() => expect(first.readyState).toBe(3));
+	expect(closed).toHaveBeenCalledWith("close");
+	port.close();
+	const second = f.open("ws://app.example/", "topcoat-runtime");
+	worker.port().postMessage({ type: "error", message: "live ticket expired" });
+	await vi.waitFor(() => expect(second.readyState).toBe(3));
+	expect(f.load).not.toHaveBeenCalled();
+	worker.port().close();
+});
+
+it("probes the worker when the page becomes visible and drops a dead port promptly", async () => {
+	const worker = workerFixture();
+	const socket = fixture().open("ws://app.example/", "topcoat-runtime");
+	const port = worker.port();
+	port.postMessage({ type: "open" });
+	await vi.waitFor(() => expect(socket.readyState).toBe(1));
+	vi.useFakeTimers();
+	try {
+		const opening = worker.container.controller.postMessage.mock
+			.calls[0]?.[0] as { id: string };
+		document.dispatchEvent(new Event("visibilitychange"));
+		expect(worker.container.controller.postMessage).toHaveBeenLastCalledWith({
+			type: "keep-live",
+			id: opening.id,
+		});
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(socket.readyState).toBe(3);
+	} finally {
+		vi.useRealTimers();
+		socket.close();
+		port.close();
+	}
+});
+
+it("checks for a worker update when an installed worker ignores the page bundle", async () => {
+	const worker = workerFixture();
+	vi.useFakeTimers();
+	try {
+		const socket = fixture().open("ws://app.example/", "topcoat-runtime");
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(socket.readyState).toBe(3);
+		expect(worker.container.getRegistration).toHaveBeenCalledOnce();
+		worker.port().close();
+	} finally {
+		vi.useRealTimers();
+	}
 });
 
 it("serializes writes so stop and replacement runs cannot overtake a pending send", async () => {

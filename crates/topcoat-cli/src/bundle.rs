@@ -7,6 +7,8 @@ use std::{
 };
 
 use clap::Args;
+use iroh_base::RelayUrl;
+use serde::Serialize;
 use tokio::process::Command;
 
 use crate::{
@@ -46,9 +48,38 @@ pub struct BundleCommand {
     /// Public server ticket, instead of --iroh-endpoint
     #[arg(long)]
     iroh_ticket: Option<String>,
+    /// Default HTTPS origin for the browser client's Iroh relay
+    #[arg(long, value_name = "HTTPS_ORIGIN", value_parser = relay_origin)]
+    iroh_relay: Option<RelayUrl>,
     /// Allow this client endpoint ID (repeat to allow multiple peers)
     #[arg(long = "iroh-peer", value_name = "ID")]
     iroh_peers: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct LauncherConfig<'a> {
+    endpoint: Option<&'a str>,
+    ticket: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    relay: Option<&'a RelayUrl>,
+}
+
+fn relay_origin(value: &str) -> Result<RelayUrl, &'static str> {
+    const INVALID: &str =
+        "use an HTTPS relay origin without a path, credentials, query, or fragment";
+    let value = value.trim();
+    let (scheme, rest) = value.split_once("://").ok_or(INVALID)?;
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    if !scheme.eq_ignore_ascii_case("https")
+        || authority.is_empty()
+        || authority.contains(['@', '/', '\\', '?', '#'])
+        || authority
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(INVALID);
+    }
+    value.parse().map_err(|_| INVALID)
 }
 
 impl BundleCommand {
@@ -161,6 +192,10 @@ async fn run(args: BundleCommand) -> Result<(), Error> {
                 endpoint.as_deref().unwrap_or_default(),
             );
             export.env("TOPCOAT_LAUNCHER_TICKET", ticket.unwrap_or_default());
+            export.env(
+                "TOPCOAT_LAUNCHER_RELAY",
+                args.iroh_relay.as_ref().map_or("", |relay| relay.as_str()),
+            );
             export.args([
                 std::ffi::OsStr::new("--topcoat-export-launcher"),
                 launcher.as_os_str(),
@@ -179,7 +214,11 @@ async fn run(args: BundleCommand) -> Result<(), Error> {
         }
         fs::write(
             launcher.join("__topcoat/config.json"),
-            serde_json::to_vec(&serde_json::json!({ "endpoint": endpoint, "ticket": ticket }))?,
+            serde_json::to_vec(&LauncherConfig {
+                endpoint: endpoint.as_deref(),
+                ticket,
+                relay: args.iroh_relay.as_ref(),
+            })?,
         )?;
         wasm(&target, &launcher).await?;
         for (name, bytes) in embedded::LAUNCHER {
@@ -382,7 +421,51 @@ fn publish_entries(
 
 #[cfg(test)]
 mod tests {
+    use clap::Parser;
+
     use super::*;
+
+    #[test]
+    fn bundle_accepts_an_optional_relay_alongside_the_pinned_endpoint() {
+        let args = ["topcoat", "bundle", "--iroh-endpoint", "server-id"];
+        for relay in [None, Some("HTTPS://Relay.example:443")] {
+            let mut input = args.to_vec();
+            if let Some(relay) = relay {
+                input.extend(["--iroh-relay", relay]);
+            }
+            let command = crate::TopcoatCli::try_parse_from(input).unwrap().command;
+            let crate::Command::Bundle(args) = command else {
+                panic!("expected bundle");
+            };
+            let json = serde_json::to_value(LauncherConfig {
+                endpoint: args.iroh_endpoint.as_deref(),
+                ticket: None,
+                relay: args.iroh_relay.as_ref(),
+            })
+            .unwrap();
+            assert_eq!(json["endpoint"], "server-id");
+            assert_eq!(
+                json.get("relay"),
+                relay
+                    .map(|_| serde_json::json!("https://relay.example/"))
+                    .as_ref()
+            );
+        }
+    }
+
+    #[test]
+    fn relay_option_rejects_non_origins() {
+        for invalid in [
+            "http://relay.example",
+            "https://user@relay.example",
+            "https://relay.example/path",
+            "https://relay.example/..",
+            "https://relay.example/?key=value",
+            "https://relay.example/#key",
+        ] {
+            assert!(relay_origin(invalid).is_err(), "{invalid}");
+        }
+    }
 
     #[test]
     fn bootstrap_links_the_declared_web_manifest_on_every_entry_path() {

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 
 // Run against the iroh-app example and a fresh Chromium profile with remote debugging.
 const debuggerUrl = process.env.IROH_TEST_DEBUGGER || "http://127.0.0.1:9398";
@@ -54,8 +55,8 @@ const evaluate = async (expression) => {
 		throw new Error(JSON.stringify(r.result.exceptionDetails));
 	return r.result?.result?.value;
 };
-const waitFor = async (expression) => {
-	for (let i = 0; i < 60; i++) {
+const waitFor = async (expression, attempts = 60) => {
+	for (let i = 0; i < attempts; i++) {
 		if (await evaluate(expression)) return;
 		await new Promise((resolve) => setTimeout(resolve, 1000));
 	}
@@ -266,8 +267,107 @@ async function openConnectedApp() {
 	}
 }
 
+async function openPairedAppWithRelay() {
+	const secret = process.env.IROH_TEST_CLIENT_SECRET;
+	const client = process.env.IROH_TEST_CLIENT_ID;
+	const relay = process.env.IROH_TEST_RELAY;
+	assert.ok(
+		secret && client && relay,
+		"Supply the test client key, ID, and relay",
+	);
+	const server = process.env.IROH_TEST_PEER;
+	await send("Page.navigate", { url: appUrl });
+	await waitFor(
+		'navigator.serviceWorker?.controller && document.documentElement.dataset.topcoatState === "ready"',
+	);
+	assert.equal(
+		await evaluate('document.querySelector("[name=endpoint]").value'),
+		server,
+	);
+	assert.equal(
+		await evaluate('document.querySelector("[name=relay]").value'),
+		new URL("/", relay).href,
+	);
+	const submit = (key) =>
+		evaluate(`{
+		const form = document.querySelector("form[data-topcoat-connect]");
+		for (const [name, value] of Object.entries(${JSON.stringify({ secret: key, relay })})) {
+			const input = form.elements.namedItem(name);
+			input.value = value;
+			input.dispatchEvent(new Event("input", { bubbles: true }));
+		}
+		form.requestSubmit();
+	}`);
+	await submit(randomBytes(32).toString("hex"));
+	await waitFor(
+		'document.documentElement.dataset.topcoatState === "peer-unreachable"',
+	);
+	assert.equal(
+		await evaluate(
+			'import("/__topcoat/storage.js").then(({ get }) => get("connection")).then(value => value === undefined)',
+		),
+		true,
+	);
+	await submit(secret);
+	const checkSession = async () => {
+		await waitFor(
+			'document.querySelector("#tick")?.textContent.match(/Tick: [1-9]/)',
+		);
+		assert.equal(
+			await evaluate('document.querySelector("#peer").textContent'),
+			client,
+		);
+		assert.deepEqual(
+			await evaluate(`(async () => {
+				const { get } = await import("/__topcoat/storage.js");
+				const { endpoint, relay } = await get("connection");
+				return { endpoint, relay };
+			})()`),
+			{ endpoint: server, relay: new URL("/", relay).href },
+		);
+		await evaluate('document.querySelector("#double").click()');
+		await waitFor('document.querySelector("#value")?.textContent === "4"');
+	};
+	await checkSession();
+	console.log(
+		"The paired relay served the page, live updates, and a procedure.",
+	);
+	const other = await send("Target.createTarget", { url: "about:blank" });
+	await send("Target.activateTarget", { targetId: other.result.targetId });
+	await waitFor('document.visibilityState === "hidden"');
+	await send("ServiceWorker.stopAllWorkers");
+	const resumedAt = performance.now();
+	await send("Page.bringToFront");
+	const tick = 'document.querySelector("#tick")?.textContent';
+	for (let i = 0; i < 2; i++) {
+		const previous = await evaluate(tick);
+		await waitFor(
+			`${tick} !== ${JSON.stringify(previous)} && /Tick: [1-9]/.test(${tick})`,
+			120,
+		);
+	}
+	const current = Number(
+		await evaluate('document.querySelector("#value").textContent'),
+	);
+	await evaluate('document.querySelector("#double").click()');
+	await waitFor(
+		`document.querySelector("#value")?.textContent === "${current * 2}"`,
+	);
+	console.log(
+		`On return to the tab, live updates and a procedure resumed in ${((performance.now() - resumedAt) / 1000).toFixed(1)} s.`,
+	);
+	await send("Target.closeTarget", { targetId: other.result.targetId });
+	await reload();
+	await checkSession();
+	assert.equal(errors.length, 0, JSON.stringify(errors));
+	console.log(
+		"Paired client received live updates and completed a procedure before and after the worker restart.",
+	);
+}
+
 try {
 	if (mode === "offline") await openOfflineLauncher();
+	else if (mode === "relay") await openPairedAppWithRelay();
 	else await openConnectedApp();
 } finally {
 	ws.close();

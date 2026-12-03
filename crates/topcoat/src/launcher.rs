@@ -39,6 +39,12 @@ pub fn ticket() -> String {
     std::env::var("TOPCOAT_LAUNCHER_TICKET").unwrap_or_default()
 }
 
+/// The public home relay supplied during launcher export, or an empty string.
+#[must_use]
+pub fn relay() -> String {
+    std::env::var("TOPCOAT_LAUNCHER_RELAY").unwrap_or_default()
+}
+
 /// Exports the registered launcher when invoked by `topcoat bundle`.
 ///
 /// Call this before starting servers or opening application resources. Return
@@ -129,6 +135,8 @@ async fn export(out: &Path) -> Result<()> {
 /// Connection fragments connect automatically in either mode, with `secret`
 /// selecting the client identity. With `require_identity: true`, the launcher
 /// waits for a client key supplied by a link, a saved connection, or a form.
+/// A form field named `relay` selects the browser's HTTPS relay origin.
+/// An empty value selects normal iroh relay discovery.
 /// The server configures its own access policy with `--iroh-peer`.
 #[component]
 pub async fn script(

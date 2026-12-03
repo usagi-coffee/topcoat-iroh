@@ -39,7 +39,13 @@ impl BrowserEndpoint {
             .filter(|value| !value.is_empty());
         let address = match (endpoint, ticket) {
             (Some(endpoint), None) => match endpoint.parse::<EndpointId>() {
-                Ok(id) => EndpointAddr::from(id),
+                Ok(id) => {
+                    let mut address = EndpointAddr::new(id);
+                    if let Some(relay) = &self.relay {
+                        address = address.with_relay_url(relay.clone());
+                    }
+                    address
+                }
                 Err(_) => serde_json::from_str(endpoint).map_err(js_error)?,
             },
             (None, Some(ticket)) => ticket
@@ -66,6 +72,13 @@ pub struct HttpConnection {
 
 #[wasm_bindgen]
 impl HttpConnection {
+    /// The authenticated app peer for this connection.
+    #[must_use]
+    #[wasm_bindgen(js_name = remoteId)]
+    pub fn remote_id(&self) -> String {
+        self.connection.remote_id().to_string()
+    }
+
     /// Whether the peer or transport has closed this connection.
     #[must_use]
     #[wasm_bindgen(js_name = isClosed)]

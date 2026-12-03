@@ -1,4 +1,24 @@
-export function connectionOptions({ endpoint = "", ticket = "", secret = "" }) {
+function relayOrigin(value) {
+	if (typeof value !== "string") throw new Error("Relay URL must be a string");
+	const raw = value.trim();
+	if (!raw) return "";
+	const url =
+		/^https:\/\/[^@/?#\\\s]+\/?$/i.test(raw) &&
+		URL.canParse(raw) &&
+		new URL(raw);
+	if (!url || url.href !== url.origin + "/")
+		throw new Error(
+			"Use an HTTPS relay origin without a path, credentials, query, or fragment",
+		);
+	return url.href;
+}
+
+export function connectionOptions({
+	endpoint = "",
+	ticket = "",
+	secret = "",
+	relay,
+}) {
 	if ([endpoint, ticket, secret].some((value) => typeof value !== "string"))
 		throw new Error("Connection fields must be strings");
 	endpoint = endpoint.trim();
@@ -8,7 +28,22 @@ export function connectionOptions({ endpoint = "", ticket = "", secret = "" }) {
 		throw new Error("Supply either an endpoint or a ticket");
 	if (endpoint.length > 8192 || ticket.length > 8192 || secret.length > 256)
 		throw new Error("Connection field is too long");
-	return { endpoint, ticket, secret };
+	const settings = { endpoint, ticket, secret };
+	if (relay !== undefined) settings.relay = relayOrigin(relay);
+	return settings;
+}
+
+// Apply saved or bundled relay defaults only to their own destination.
+export function withRelayDefault(settings, config) {
+	if (
+		settings.relay !== undefined ||
+		config?.relay === undefined ||
+		(!settings.endpoint && !settings.ticket) ||
+		(settings.endpoint ?? "") !== (config.endpoint ?? "") ||
+		(settings.ticket ?? "") !== (config.ticket ?? "")
+	)
+		return settings;
+	return { ...settings, relay: config.relay };
 }
 
 // A link replaces the configured destination as a whole, keeping its fields distinct.
@@ -33,14 +68,16 @@ export function connectionSettings(
 	if (fromLink) source = fragment;
 	const endpoint = source.endpoint ?? "";
 	const ticket = source.ticket ?? "";
-	const secret =
-		fragment.secret ??
-		(!fromLink &&
+	const sameDestination =
+		!fromLink &&
 		endpoint === (saved.endpoint ?? "") &&
-		ticket === (saved.ticket ?? "")
-			? (saved.secret ?? "")
-			: "");
-	return { endpoint, ticket, secret };
+		ticket === (saved.ticket ?? "");
+	const secret =
+		fragment.secret ?? (sameDestination ? (saved.secret ?? "") : "");
+	const settings = { endpoint, ticket, secret };
+	const relay = (sameDestination ? saved.relay : undefined) ?? source.relay;
+	if (relay !== undefined) settings.relay = relayOrigin(relay);
+	return settings;
 }
 
 // Recovered navigations wait for an explicit retry. The worker can also serve
@@ -80,5 +117,21 @@ export function restoreDestination(elements, settings, edited) {
 	for (const input of inputs) {
 		input.defaultValue = settings[input.name];
 		input.value = settings[input.name];
+	}
+}
+
+export function restoreRelay(elements, settings, edited) {
+	if (settings.relay === undefined) return;
+	for (const input of elements) {
+		if (
+			input.name !== "relay" ||
+			input.type === "file" ||
+			typeof input.defaultValue !== "string" ||
+			edited.has(input) ||
+			input.value !== input.defaultValue
+		)
+			continue;
+		input.defaultValue = settings.relay;
+		input.value = settings.relay;
 	}
 }

@@ -72,6 +72,9 @@ async function readDefaults() {
 	const response = await fetch("/__topcoat/config.json", { cache: "no-store" });
 	if (!response.ok) throw new Error("Cannot load connection config");
 	const config = await response.json();
+	config.relay ??= document.querySelector(
+		"form[data-topcoat-connect] [name=relay]",
+	)?.defaultValue;
 	const saved = (await get("connection")) ?? {
 		endpoint: (await get("endpoint")) ?? "",
 	};
@@ -112,6 +115,7 @@ export function formSettings(options, selected, fixed = false) {
 	return connectionOptions({
 		endpoint: override ? endpoint : selected.endpoint,
 		ticket: override ? ticket : selected.ticket,
+		relay: options.relay ?? (sameDestination ? selected.relay : undefined),
 		secret: options.secret ?? (sameDestination ? selected.secret : ""),
 	});
 }

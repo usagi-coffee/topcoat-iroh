@@ -1,9 +1,10 @@
 import type { OpenSocket, RuntimeSocket } from "./connection";
+import { workerConnection } from "./worker-iroh";
 
 /** The API exported by the generated Wasm binding module. */
 export interface IrohModule {
 	default(): Promise<unknown>;
-	createEndpoint(): Promise<IrohEndpoint>;
+	createEndpoint(secret?: string, relay?: string): Promise<IrohEndpoint>;
 }
 
 export interface IrohEndpoint {
@@ -18,7 +19,7 @@ export interface IrohConnection {
 	close(): void;
 }
 
-/** Loads the bindings once, then creates a fresh endpoint on each reconnect. */
+/** Paired pages share their worker endpoint. Direct HTTP hosts load their own bindings. */
 export function irohTransport(
 	moduleUrl: string,
 	load: (url: string) => Promise<IrohModule> = (url) =>
@@ -56,6 +57,31 @@ class IrohSocket extends EventTarget implements RuntimeSocket {
 	}
 
 	private async connect(url: string, bindings: () => Promise<IrohModule>) {
+		const bootstrapUrl = new URL(url);
+		bootstrapUrl.hash = "";
+		bootstrapUrl.protocol =
+			bootstrapUrl.protocol === "wss:" ? "https:" : "http:";
+		const worker = navigator.serviceWorker?.controller;
+		const connection =
+			worker?.scriptURL === new URL("/topcoat-sw.js", location.href).href
+				? await workerConnection(worker, bootstrapUrl, this.abort.signal)
+				: await this.direct(bootstrapUrl, bindings);
+		if (!connection) return;
+		if (this.abort.signal.aborted) {
+			connection.close();
+			return;
+		}
+		this.connection = connection;
+		this.readyState = 1;
+		this.dispatchEvent(new Event("open"));
+		while (!this.abort.signal.aborted) {
+			const data = await connection.receive();
+			if (!this.abort.signal.aborted)
+				this.dispatchEvent(new MessageEvent("message", { data }));
+		}
+	}
+
+	private async direct(bootstrapUrl: URL, bindings: () => Promise<IrohModule>) {
 		const module = await bindings();
 		if (this.abort.signal.aborted) return;
 		const endpoint = await module.createEndpoint();
@@ -64,9 +90,6 @@ class IrohSocket extends EventTarget implements RuntimeSocket {
 			return;
 		}
 		this.endpoint = endpoint;
-		const bootstrapUrl = new URL(url);
-		bootstrapUrl.protocol =
-			bootstrapUrl.protocol === "wss:" ? "https:" : "http:";
 		const response = await fetch(bootstrapUrl, {
 			method: "POST",
 			credentials: "same-origin",
@@ -80,19 +103,7 @@ class IrohSocket extends EventTarget implements RuntimeSocket {
 			throw new Error(`Iroh bootstrap failed: ${response.status}`);
 		const { address, ticket } = await response.json();
 		if (this.abort.signal.aborted) return;
-		const connection = await endpoint.connect(JSON.stringify(address), ticket);
-		if (this.abort.signal.aborted) {
-			connection.close();
-			return;
-		}
-		this.connection = connection;
-		this.readyState = 1;
-		this.dispatchEvent(new Event("open"));
-		while (!this.abort.signal.aborted) {
-			const data = await connection.receive();
-			if (!this.abort.signal.aborted)
-				this.dispatchEvent(new MessageEvent("message", { data }));
-		}
+		return endpoint.connect(JSON.stringify(address), ticket);
 	}
 
 	send(message: string): void {

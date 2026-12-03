@@ -203,6 +203,16 @@ async fn connection_screen(cx: &Cx) -> Result<impl View> {
                         >
                     </label>
                     <label>
+                        "Relay URL (optional)"
+                        <input
+                            id="relay"
+                            name="relay"
+                            type="url"
+                            autocomplete="off"
+                            value=(launcher::relay())
+                        >
+                    </label>
+                    <label>
                         "Client secret (optional)"
                         <input
                             id="secret"

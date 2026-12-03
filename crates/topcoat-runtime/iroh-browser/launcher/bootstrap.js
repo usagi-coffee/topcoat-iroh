@@ -5,7 +5,7 @@ import {
 	retry,
 	setState,
 } from "./connect.js";
-import { initialAction, restoreDestination } from "./settings.js";
+import { initialAction, restoreDestination, restoreRelay } from "./settings.js";
 
 const script = document.querySelector("script[data-topcoat-launcher]");
 const mode = script?.dataset.topcoatLauncher ?? "auto";
@@ -74,10 +74,9 @@ async function enter(attempt) {
 
 async function prepareForms() {
 	const selection = await prepareLauncher();
-	if (recovery || mode === "standalone") {
-		for (const form of document.querySelectorAll(
-			"form[data-topcoat-connect]",
-		)) {
+	for (const form of document.querySelectorAll("form[data-topcoat-connect]")) {
+		restoreRelay(form.elements, selection.settings, edited);
+		if (recovery || mode === "standalone") {
 			restoreDestination(form.elements, selection.settings, edited);
 		}
 	}
@@ -93,10 +92,15 @@ document.addEventListener("submit", async (event) => {
 	if (submitting) return;
 	submitting = true;
 	try {
-		if (recovery) await prepareForms();
+		if (
+			recovery ||
+			(script?.hasAttribute("data-topcoat-fixed-destination") &&
+				form.elements.namedItem("relay"))
+		)
+			await prepareForms();
 		const data = new FormData(form);
 		const options = {};
-		for (const field of ["endpoint", "ticket", "secret"]) {
+		for (const field of ["endpoint", "ticket", "secret", "relay"]) {
 			if (data.has(field)) options[field] = data.get(field);
 		}
 		// An untouched password field stays empty on screen. Recovery can reuse the

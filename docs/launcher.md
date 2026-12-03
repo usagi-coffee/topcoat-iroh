@@ -43,7 +43,7 @@ To supply the key only at deployment, bundle with `--iroh-endpoint SERVER_ID` or
 
 When `--iroh-secret` is supplied alongside a destination, bundling fails if the key does not match its endpoint, including the endpoint inside a ticket. At runtime, `TOPCOAT_IROH_SECRET` takes precedence over an embedded key and must still match the bundled endpoint.
 
-The allowlist checks the authenticated browser app peer before handling requests or issuing live-render credentials. Live rendering uses a separate runtime endpoint, authorized by a short-lived, single-use ticket bound to that endpoint. An unlisted app peer cannot obtain that ticket. The client key supplied through `#secret` or the launcher form is separate from `--iroh-secret`.
+The allowlist checks the authenticated browser app peer before handling requests or issuing live-render credentials. The worker uses its paired endpoint for both app requests and live renders. A short-lived, single-use ticket bound to that endpoint authorizes each new live stream. The client key supplied through `#secret` or the launcher form belongs to the browser. The server uses `--iroh-secret` for its own identity.
 
 # Custom Launcher
 
@@ -115,6 +115,10 @@ async fn welcome(cx: &Cx) -> Result<impl View> {
                 launcher::status()
                 <form method="dialog" data-topcoat-connect="">
                     <label>"Client key" <input type="password" name="secret" autocomplete="off"></label>
+                    <label>
+                        "Relay URL (optional)"
+                        <input type="url" name="relay" value=(launcher::relay())>
+                    </label>
                     <button type="submit">"Connect"</button>
                 </form>
                 launcher::retry(
@@ -126,6 +130,8 @@ async fn welcome(cx: &Cx) -> Result<impl View> {
     })
 }
 ```
+
+The optional `relay` field accepts an HTTPS origin such as `https://relay.example.com`. It selects the browser's home relay and supplies a routing hint for a server specified by endpoint ID. Set a deployment default with `topcoat bundle --iroh-relay https://relay.example.com`. The worker reads the installed default when opening a bookmark for a paired server without a saved relay. Use `launcher::relay()` to show the same default in the form. Clearing the field restores iroh's default relays. The worker saves the selection after a successful connection and reuses it on reconnect. A private relay must admit the browser's paired endpoint and the server.
 
 Here `fixed_destination: true` selects the bundled endpoint or ticket and ignores destination overrides from forms and links. A `#secret` link still supplies a client key. To let users choose a server, omit `fixed_destination` and add inputs named `endpoint` and `ticket`. Supply one destination or leave the destination to the launcher. Use `launcher::endpoint()` and `launcher::ticket()` to render the public build defaults. Use `--iroh-peer` to enforce the server's access policy. Applications that already bind Topcoat signals to their own form can keep using `launcher::connect`.
 

@@ -6,6 +6,7 @@ import {
 	connectionSettings,
 	initialAction,
 	restoreDestination,
+	restoreRelay,
 } from "./settings.js";
 
 test("a key-only form uses the selected destination", () => {
@@ -27,6 +28,30 @@ test("changing destinations clears the previous identity", () => {
 		secret: "",
 	});
 	assert.equal(formSettings({ endpoint: " one " }, selected).secret, "its-key");
+});
+
+test("a pinned destination accepts a relay change and explicit reset", () => {
+	const selected = {
+		endpoint: "home",
+		ticket: "",
+		secret: "home-key",
+		relay: "https://old.example/",
+	};
+	const updated = formSettings(
+		{ endpoint: "other", relay: "https://new.example" },
+		selected,
+		true,
+	);
+	assert.deepEqual(updated, { ...selected, relay: "https://new.example/" });
+	assert.deepEqual(formSettings({ relay: "" }, updated, true), {
+		...selected,
+		relay: "",
+	});
+	assert.deepEqual(formSettings({}, updated, true), updated);
+	assert.equal(
+		Object.hasOwn(formSettings({ endpoint: "different" }, selected), "relay"),
+		false,
+	);
 });
 
 test("connection errors distinguish validation, missing identity, and a failed peer", async () => {
@@ -62,8 +87,15 @@ test("connection errors distinguish validation, missing identity, and a failed p
 		navigator: { configurable: true, value: browser },
 	});
 
-	await assert.rejects(connect({ endpoint: "peer", secret: "key" }));
+	await assert.rejects(
+		connect({
+			endpoint: "peer",
+			secret: "key",
+			relay: "https://relay.example",
+		}),
+	);
 	assert.equal(states.at(-1), "error");
+	assert.equal(attempts[0].relay, "https://relay.example/");
 	response = { error: "connection failed", state: "peer-unreachable" };
 	await assert.rejects(retry());
 	assert.equal(states.at(-1), "peer-unreachable");
@@ -204,4 +236,26 @@ test("a recovered form replaces its untouched destination and keeps the key out 
 		fields.map((field) => field.value),
 		["", "typed-ticket", ""],
 	);
+});
+
+test("a relay field restores saved choices while keeping edits made during startup", () => {
+	const initial = "https://form.example/";
+	const relay = {
+		name: "relay",
+		type: "url",
+		defaultValue: initial,
+		value: initial,
+	};
+	const edited = new WeakSet();
+	restoreRelay([relay], {}, edited);
+	assert.equal(relay.value, initial);
+	restoreRelay([relay], { relay: "https://saved.example/" }, edited);
+	assert.equal(relay.value, "https://saved.example/");
+	restoreRelay([relay], { relay: "" }, edited);
+	assert.equal(relay.value, "");
+
+	relay.value = "https://typed.example/";
+	edited.add(relay);
+	restoreRelay([relay], { relay: "https://saved.example/" }, edited);
+	assert.equal(relay.value, "https://typed.example/");
 });
